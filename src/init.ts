@@ -780,7 +780,8 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
         );
         say('');
         say(`正在执行：${buildClaudeAddCommand(maskedEnv, scope, spec)}`);
-        // claude mcp add 对已存在同名 server 直接报错不覆盖：先 remove 同 scope 旧条目（不存在时静默忽略）
+        // claude mcp add 对已存在同名 server 直接报错不覆盖：先 remove 同 scope 旧条目（不存在时 claude 会提示 No MCP server，属正常）
+        say(styles.dim('  先清理同 scope 同名旧配置（不存在则跳过）...'));
         await (deps.execClaudeAdd ?? execClaudeAddDefault)(buildClaudeRemoveArgs(scope, spec));
         const code = await (deps.execClaudeAdd ?? execClaudeAddDefault)(buildClaudeAddArgs(env, scope, spec));
         if (code === 0) {

@@ -13,12 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **server instructions**（F2）：`createServer` 按实际生效配置动态生成——默认集、`TAPD_TOOLSETS` 追加域、readonly 档如实反映，Claude Code 会话启动即知分级挂载与激活方式；800 字符硬上限（超限时域清单折叠降级）
 - **discover 直载**（F3）：`tapd_discover_tools` 带 `_meta: {"anthropic/alwaysLoad": true}`，Claude Code 工具搜索开启时会话首轮即可直接调用，无需先搜索；其他客户端忽略该字段无副作用
-- **交互式引导安装**（F18）：`npx @xihe-lab/tapd-mcp-server init` 分步引导（目标客户端选择 / 鉴权方式与凭据 / 自动调 `/users/info` 校验连通性并回填昵称 / 可选列出项目选默认 workspace / 可选只读档与每日工时上限），生成 `claude mcp add` 命令、写入 `.mcp.json` 或仅打印配置片段；无参数启动 stdio server 行为不变
+- **交互式引导安装**（F18）：`npx @xihe-lab/tapd-mcp-server init` 分步引导（目标客户端 / 鉴权方式与凭据 / 自动调 `/users/info` 校验连通性并回填昵称 / 默认项目 / 只读档、每日工时上限、安装版本与 MCP 服务名称），选项用方向键或 `j`/`k` 选择、令牌与密码隐藏输入、ANSI 配色区分主次（遵循 `NO_COLOR`）；Claude Code 先选安装级别（`user` 全局 / `project` 写 `.mcp.json` / `local` 当前目录）再选执行方式，直接执行前先 `claude mcp remove` 同名旧条目避免 already exists 中断；安装版本默认 `@latest`，服务名称默认 `tapd`（可换名与已有配置并存）；非交互终端不支持向导；无参数启动 stdio server 行为不变
 - **我的待办三工具**（F7，user 域 4→7，默认集）：`tapd_get_todo_stories` / `tapd_get_todo_bugs` / `tapd_get_todo_tasks`；仅支持用户态凭证（个人令牌 / OAuth），Basic 凭证前置拦截返回 `TAPD_USER_CONTEXT_REQUIRED` 指引（不发网络请求）
 - **story-step / checklist / company 三个新工具集 + 关联文档**（F8/F9/F10/F13）：story-step（需求节点查询 / 推进 `tapd_update_story_step_status` / 重置 `tapd_reset_story_steps`）；checklist（检查清单增查改删，需项目开通检查清单应用，未开通 422 明确指引）；attachment 域新增 `tapd_relate_document`（幂等关联项目文档，重复关联返回既有关联 ID）；company 新域 `tapd_get_license_info`（企业授权信息）
 - **个人令牌配额感知**（F14）：oauth GET 请求自动带 `with_usage=1`，剩余额度低于上限 20% 时结果追加提醒；`TAPD_MCP_USAGE_HINT=off` 关闭；非个人令牌不出现任何配额信息
 - **TAPD_STRICT_CONFIRM=1**（F6）：14 个不可逆操作（批量更新 3 / 类型转换 1 / 删除移除 8 / 迭代锁定解锁 2，与 tapd-pm skill L2/L3 对齐）输出 `anthropic/requiresUserInteraction`，Claude Code auto 模式下仍强制弹人工确认；默认关闭，开启前行为与 2.1.1 一致
-- **TAPD_MAX_DAILY_EFFORT**（F17）：配置每日工时上限（小时）后，`tapd_create_timesheet` / `tapd_update_timesheet` 写入前校验「当日已填 + 本次填报」（更新先扣原记录额度），超限拦截且不发起写请求；未配置行为不变
+- **TAPD_MAX_DAILY_EFFORT**（F17）：配置每日标准工时上限（小时）后，`tapd_create_timesheet` / `tapd_update_timesheet` 写入前校验「当日已填 + 本次填报」（更新先扣原记录额度）；超限返回 `TAPD_EFFORT_LIMIT` 并要求模型以选项形式向用户确认是否为加班工时，用户确认后带 `confirm_over_limit: true` 重新提交即放行，核减至当日剩余额度以内直接通过；未经用户选择不得自行放行或放弃；未配置行为不变
 - README 增「个人令牌须知」「从 2.1 升级到 2.2」章节、init 引导安装说明与环境变量表 4 个新变量；WORKFLOWS.md 增「我的待办处理」「检查清单核对」场景，域速查更新至 30 域
 
 ### Changed

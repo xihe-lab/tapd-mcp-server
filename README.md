@@ -24,7 +24,7 @@ npx @xihe-lab/tapd-mcp-server init
 
 向导分 5 步引导：选客户端（Claude Code / Cursor / 仅输出 JSON）→ 选鉴权方式并输入凭据（不回显明文）→ 自动校验连通性并回填昵称 → 默认项目 → 可选只读模式 / 每日工时上限 / 安装版本（默认 `latest`）。选项用 `↑`/`↓` 移动、回车确认，`Ctrl+C` 退出。
 
-Claude Code 会先选安装级别（`user` 全局 / `project` 写 `.mcp.json` / `local` 仅当前目录），再选执行方式。生成的配置统一指向 `@latest`，后续新版自动生效。非交互终端不支持向导，请用下方手动方式。
+Claude Code 会先选安装级别（`user` 全局 / `project` 写 `.mcp.json` / `local` 仅当前目录），再选执行方式；直接执行前自动清理同名旧配置。MCP 服务名称默认 `tapd`，同名已存在时可换名并存（如 `tapd-rc`）。生成的配置统一指向 `@latest`，后续新版自动生效。非交互终端不支持向导，请用下方手动方式。
 
 ## 手动安装
 
