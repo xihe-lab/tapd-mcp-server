@@ -37,7 +37,13 @@ import type { Readable, Writable } from 'node:stream';
 import { TapdClient } from '@xihe-lab/tapd-core';
 
 const SERVER_PACKAGE = '@xihe-lab/tapd-mcp-server';
+const DEFAULT_VERSION_TAG = 'latest';
 const SECRET_KEYS: ReadonlySet<string> = new Set(['TAPD_ACCESS_TOKEN', 'TAPD_API_PASSWORD']);
+
+function packageSpec(versionTag = DEFAULT_VERSION_TAG): string {
+  const tag = versionTag.trim() || DEFAULT_VERSION_TAG;
+  return `${SERVER_PACKAGE}@${tag}`;
+}
 
 export type TargetClient = 'claude' | 'cursor' | 'json';
 export type AuthMode = 'token' | 'basic';
@@ -91,20 +97,26 @@ export function buildMcpEnv(answers: InitAnswers): Record<string, string> {
 }
 
 /** mcpServers.tapd 条目（.mcp.json / .cursor/mcp.json / 粘贴片段同构） */
-function buildTapdEntry(env: Record<string, string>): Record<string, unknown> {
-  return { command: 'npx', args: ['-y', SERVER_PACKAGE], env };
+function buildTapdEntry(env: Record<string, string>, versionTag = DEFAULT_VERSION_TAG): Record<string, unknown> {
+  return { command: 'npx', args: ['-y', packageSpec(versionTag)], env };
 }
 
 /** 标准配置片段（可直接粘贴到支持 mcpServers 的客户端配置中） */
-export function buildMcpJsonSnippet(env: Record<string, string>): string {
-  return JSON.stringify({ mcpServers: { tapd: buildTapdEntry(env) } }, null, 2);
+export function buildMcpJsonSnippet(env: Record<string, string>, versionTag = DEFAULT_VERSION_TAG): string {
+  return JSON.stringify({ mcpServers: { tapd: buildTapdEntry(env, versionTag) } }, null, 2);
 }
 
 /** `claude mcp add` 的参数序列（spawn 无 shell 执行，值不做转义） */
-export function buildClaudeAddArgs(env: Record<string, string>): string[] {
-  const args = ['mcp', 'add', 'tapd'];
+export function buildClaudeAddArgs(
+  env: Record<string, string>,
+  scope?: 'local' | 'user' | 'project',
+  versionTag = DEFAULT_VERSION_TAG,
+): string[] {
+  const args = ['mcp', 'add'];
+  if (scope !== undefined && scope !== 'local') args.push('-s', scope);
+  args.push('tapd');
   for (const [key, value] of Object.entries(env)) args.push('-e', `${key}=${value}`);
-  args.push('--', 'npx', '-y', SERVER_PACKAGE);
+  args.push('--', 'npx', '-y', packageSpec(versionTag));
   return args;
 }
 
@@ -114,10 +126,16 @@ export function shellQuote(value: string): string {
 }
 
 /** 打印用完整命令（含明文凭据，调用方需提示终端历史风险） */
-export function buildClaudeAddCommand(env: Record<string, string>): string {
-  const parts = ['claude', 'mcp', 'add', 'tapd'];
+export function buildClaudeAddCommand(
+  env: Record<string, string>,
+  scope?: 'local' | 'user' | 'project',
+  versionTag = DEFAULT_VERSION_TAG,
+): string {
+  const parts = ['claude', 'mcp', 'add'];
+  if (scope !== undefined && scope !== 'local') parts.push('-s', scope);
+  parts.push('tapd');
   for (const [key, value] of Object.entries(env)) parts.push('-e', `${key}=${shellQuote(value)}`);
-  parts.push('--', 'npx', '-y', SERVER_PACKAGE);
+  parts.push('--', 'npx', '-y', packageSpec(versionTag));
   return parts.join(' ');
 }
 
@@ -134,9 +152,13 @@ export function maskSecret(value: string): string {
  * 只新增/覆盖 mcpServers.tapd。existing 不是合法 JSON 时抛错，由调用方
  * 提示用户确认覆盖（绝不静默丢弃用户已有配置）。
  */
-export function mergeMcpJson(existing: string | null, env: Record<string, string>): string {
+export function mergeMcpJson(
+  existing: string | null,
+  env: Record<string, string>,
+  versionTag = DEFAULT_VERSION_TAG,
+): string {
   if (existing === null || existing.trim() === '') {
-    return `${JSON.stringify({ mcpServers: { tapd: buildTapdEntry(env) } }, null, 2)}\n`;
+    return `${JSON.stringify({ mcpServers: { tapd: buildTapdEntry(env, versionTag) } }, null, 2)}\n`;
   }
   const parsed: unknown = JSON.parse(existing);
   const root =
@@ -148,7 +170,7 @@ export function mergeMcpJson(existing: string | null, env: Record<string, string
     typeof rawServers === 'object' && rawServers !== null && !Array.isArray(rawServers)
       ? { ...(rawServers as Record<string, unknown>) }
       : {};
-  servers.tapd = buildTapdEntry(env);
+  servers.tapd = buildTapdEntry(env, versionTag);
   return `${JSON.stringify({ ...root, mcpServers: servers }, null, 2)}\n`;
 }
 
@@ -289,7 +311,7 @@ export async function selectOption(
   const { raw, resumeRaw } = enterRaw(io);
   let index = Math.min(Math.max(defaultIndex, 0), options.length - 1);
   const render = (first: boolean): void => {
-    if (!first) io.output.write(`\x1b[${options.length + 1}A\r\x1b[J`);
+    if (!first) io.output.write(`\x1b[${options.length + 2}A\r\x1b[J`);
     io.output.write(`${prompt}\n`);
     options.forEach((option, i) => {
       io.output.write(i === index ? `${styles.selected(`❯ ${option}`)}\n` : `${styles.dim(`  ${option}`)}\n`);
@@ -456,19 +478,24 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
   }
 
   const input = deps.input ?? stdin;
-  const rl = readline.createInterface({ input, output });
+  let rl = readline.createInterface({ input, output });
   const ask = async (question: string): Promise<string> => (await rl.question(question)).trim();
+
+  /** 进 rawMode 前必须 close 而非 pause：pause 不卸载 readline 的 keypress 回显监听，会导致明文泄露 */
+  const withRawTurn = async <T>(fn: () => Promise<T>): Promise<T> => {
+    rl.close();
+    try {
+      return await fn();
+    } finally {
+      rl = readline.createInterface({ input, output });
+    }
+  };
 
   /** raw 输入流走方向键选择；否则降级编号列表 + 数字输入（测试/脚本化会话） */
   const choose = async (prompt: string, options: readonly string[], fallbackIndex: number): Promise<number> => {
     if (deps.select) return deps.select(prompt, options, fallbackIndex);
     if (asRawCapable(input)) {
-      rl.pause();
-      try {
-        return await selectOption(prompt, options, fallbackIndex, { input, output, color: deps.color });
-      } finally {
-        rl.resume();
-      }
+      return withRawTurn(() => selectOption(prompt, options, fallbackIndex, { input, output, color: deps.color }));
     }
     options.forEach((option, i) => {
       say(i === fallbackIndex ? `  ${i + 1}) ${option} ${styles.dim('（默认）')}` : `  ${i + 1}) ${option}`);
@@ -488,12 +515,7 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
     if (deps.readSecret) {
       value = await deps.readSecret(prompt);
     } else if (asRawCapable(input)) {
-      rl.pause();
-      try {
-        value = await readSecret(prompt, { input, output, color: deps.color });
-      } finally {
-        rl.resume();
-      }
+      value = await withRawTurn(() => readSecret(prompt, { input, output, color: deps.color }));
     } else {
       value = await ask(prompt);
     }
@@ -617,10 +639,12 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
     step(4, '默认项目（可选）');
     const defaultWorkspaceId = await askWorkspaceId();
 
-    // 步骤 5：只读模式与每日工时上限（可选）
+    // 步骤 5：只读模式、每日工时上限与安装版本（可选）
     step(5, '行为配置（可选）');
     const readonlyMode = await askYesNo('启用只读模式（TAPD_PERMISSION_MODE=readonly，禁用全部写工具）', false);
     const maxDailyEffort = await askPositiveNumber('每日工时上限 TAPD_MAX_DAILY_EFFORT（小时，回车不设限）：');
+    const versionInput = await ask(`安装版本（回车=${DEFAULT_VERSION_TAG}，可填 rc 或具体版本号）：`);
+    const versionTag = versionInput !== '' ? versionInput : DEFAULT_VERSION_TAG;
 
     const answers: InitAnswers = {
       client,
@@ -637,6 +661,7 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
 
     say('');
     say(styles.step('—— 配置汇总 ——'));
+    say(`  ${styles.key('PACKAGE')}=${packageSpec(versionTag)}`);
     for (const [key, value] of Object.entries(env)) {
       const shown = SECRET_KEYS.has(key) ? styles.secret(maskSecret(value)) : value;
       say(`  ${styles.key(key)}=${shown}`);
@@ -653,31 +678,31 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
       } catch (error) {
         fail(`读取已有配置失败：${error instanceof Error ? error.message : String(error)}`);
         say('可手动粘贴以下配置：');
-        say(buildMcpJsonSnippet(env));
+        say(buildMcpJsonSnippet(env, versionTag));
         return 1;
       }
       let content: string;
       if (existing !== null && existing.trim() !== '') {
         try {
-          content = mergeMcpJson(existing, env);
+          content = mergeMcpJson(existing, env, versionTag);
         } catch {
           warn(`${relativePath} 已存在但不是合法 JSON，写入将无法保留原有内容。`);
           if (!(await askYesNo('仍要覆盖该文件吗', false))) {
             say('已取消写入。可手动粘贴以下配置：');
-            say(buildMcpJsonSnippet(env));
+            say(buildMcpJsonSnippet(env, versionTag));
             return 1;
           }
-          content = mergeMcpJson(null, env);
+          content = mergeMcpJson(null, env, versionTag);
         }
       } else {
-        content = mergeMcpJson(null, env);
+        content = mergeMcpJson(null, env, versionTag);
       }
       try {
         await doWrite(filePath, content);
       } catch (error) {
         fail(`写入 ${relativePath} 失败：${error instanceof Error ? error.message : String(error)}`);
         say('可手动粘贴以下配置：');
-        say(buildMcpJsonSnippet(env));
+        say(buildMcpJsonSnippet(env, versionTag));
         return 1;
       }
       ok(`已写入 ${filePath}`);
@@ -688,26 +713,39 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
       say('');
       say(`目标客户端：${styles.step('Claude Code')}`);
       const action = await choose(
-        '注册方式：',
-        ['直接执行 claude mcp add', '仅打印命令', '写入当前目录 .mcp.json'],
+        '注册方式（安装级别默认 user 全局生效）：',
+        [
+          '直接执行 claude mcp add -s user（全局生效，默认）',
+          '仅打印命令',
+          '写入当前目录 .mcp.json（项目级配置）',
+          '直接执行 claude mcp add（仅当前目录 local）',
+        ],
         0,
       );
-      if (action === 0) {
+      if (action === 0 || action === 3) {
+        const scope = action === 3 ? 'local' : 'user';
+        const maskedEnv = Object.fromEntries(
+          Object.entries(env).map(([k, v]) => [k, SECRET_KEYS.has(k) ? maskSecret(v) : v]),
+        );
         say('');
-        say(`正在执行：${buildClaudeAddCommand(env)}`);
-        const code = await (deps.execClaudeAdd ?? execClaudeAddDefault)(buildClaudeAddArgs(env));
+        say(`正在执行：${buildClaudeAddCommand(maskedEnv, scope, versionTag)}`);
+        const code = await (deps.execClaudeAdd ?? execClaudeAddDefault)(buildClaudeAddArgs(env, scope, versionTag));
         if (code === 0) {
-          ok('已注册到 Claude Code（当前目录 local scope，claude mcp list 可查看）。');
+          ok(
+            scope === 'user'
+              ? '已注册到 Claude Code（全局 user scope，claude mcp list 可查看）。'
+              : '已注册到 Claude Code（当前目录 local scope，claude mcp list 可查看）。',
+          );
           return 0;
         }
         fail(code === -1 ? '未找到 claude 命令或无法启动。' : `claude mcp add 退出码 ${code}。`);
         say('可手动执行以下命令（含明文凭据，注意终端历史记录）：');
-        say(`  ${buildClaudeAddCommand(env)}`);
+        say(`  ${buildClaudeAddCommand(env, scope, versionTag)}`);
         return code > 0 ? code : 1;
       }
       if (action === 1) {
         say('');
-        say(buildClaudeAddCommand(env));
+        say(buildClaudeAddCommand(env, 'user', versionTag));
         say('（命令含明文凭据，注意终端历史记录）');
         return 0;
       }
@@ -718,7 +756,7 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
       say('');
       say(`目标客户端：${styles.step('Cursor')}`);
       say('');
-      say(buildMcpJsonSnippet(env));
+      say(buildMcpJsonSnippet(env, versionTag));
       if (await askYesNo('写入 .cursor/mcp.json', false)) {
         return await writeConfigFile(join('.cursor', 'mcp.json'));
       }
@@ -728,7 +766,7 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
     say('');
     say('配置片段（粘贴到客户端配置的 mcpServers 中）：');
     say('');
-    say(buildMcpJsonSnippet(env));
+    say(buildMcpJsonSnippet(env, versionTag));
     return 0;
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {

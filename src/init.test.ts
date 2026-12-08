@@ -130,13 +130,13 @@ const checks: [string, () => Promise<void> | void][] = [
       mcpServers: { tapd: { command: string; args: string[]; env: Record<string, string> } };
     };
     assert.equal(parsed.mcpServers.tapd.command, 'npx');
-    assert.deepEqual(parsed.mcpServers.tapd.args, ['-y', '@xihe-lab/tapd-mcp-server']);
+    assert.deepEqual(parsed.mcpServers.tapd.args, ['-y', '@xihe-lab/tapd-mcp-server@latest']);
     assert.deepEqual(parsed.mcpServers.tapd.env, { TAPD_ACCESS_TOKEN: 't1' });
   }],
   ['buildClaudeAddArgs: 头尾结构固定，env 以 -e K=V 逐项注入', () => {
     const args = buildClaudeAddArgs({ TAPD_ACCESS_TOKEN: 't1', TAPD_NICK_NAME: 'nick' });
     assert.deepEqual(args.slice(0, 3), ['mcp', 'add', 'tapd']);
-    assert.deepEqual(args.slice(-3), ['npx', '-y', '@xihe-lab/tapd-mcp-server']);
+    assert.deepEqual(args.slice(-3), ['npx', '-y', '@xihe-lab/tapd-mcp-server@latest']);
     assert.deepEqual(args.slice(3, -3), [
       '-e',
       'TAPD_ACCESS_TOKEN=t1',
@@ -153,11 +153,11 @@ const checks: [string, () => Promise<void> | void][] = [
   ['buildClaudeAddCommand: 打印命令含 shell 转义', () => {
     assert.equal(
       buildClaudeAddCommand({ TAPD_ACCESS_TOKEN: 'abc-123' }),
-      'claude mcp add tapd -e TAPD_ACCESS_TOKEN=abc-123 -- npx -y @xihe-lab/tapd-mcp-server',
+      'claude mcp add tapd -e TAPD_ACCESS_TOKEN=abc-123 -- npx -y @xihe-lab/tapd-mcp-server@latest',
     );
     assert.equal(
       buildClaudeAddCommand({ TAPD_API_PASSWORD: 'p w' }),
-      `claude mcp add tapd -e TAPD_API_PASSWORD='p w' -- npx -y @xihe-lab/tapd-mcp-server`,
+      `claude mcp add tapd -e TAPD_API_PASSWORD='p w' -- npx -y @xihe-lab/tapd-mcp-server@latest`,
     );
   }],
 
@@ -177,7 +177,7 @@ const checks: [string, () => Promise<void> | void][] = [
     assert.deepEqual(parsed.mcpServers.other, { command: 'foo' });
     assert.deepEqual(
       (parsed.mcpServers.tapd as { args: string[] }).args,
-      ['-y', '@xihe-lab/tapd-mcp-server'],
+      ['-y', '@xihe-lab/tapd-mcp-server@latest'],
     );
   }],
   ['mergeMcpJson: 已有内容非法 JSON 时抛错（不静默丢弃用户配置）', () => {
@@ -269,7 +269,7 @@ const checks: [string, () => Promise<void> | void][] = [
     const out = text();
     assert.ok(out.includes('\x1b[1;36m❯ A'), '选中项青色粗体');
     assert.ok(out.includes('\x1b[2m  B'), '未选中项灰暗');
-    assert.ok(out.includes('\x1b[3A'), '重绘应上移 3 行（2 选项 + 提示行）');
+    assert.ok(out.includes('\x1b[4A'), '重绘应上移 4 行（prompt + 2 选项 + 提示行）');
     assert.ok(out.includes('\x1b[J'), '重绘前清除到底');
   }],
   ['selectOption/readSecret: 非 raw 输入流直接拒绝（需交互终端）', async () => {
@@ -353,7 +353,7 @@ const checks: [string, () => Promise<void> | void][] = [
       output,
       verify: (): Promise<VerifyResult> => Promise.resolve({ ok: true, nick: 'robertyang' }),
     });
-    await feed(['9', '3', '1', 'sk-tok-1234567890', '', '39814312', 'y', '8']);
+    await feed(['9', '3', '1', 'sk-tok-1234567890', '', '39814312', 'y', '8', '']);
     const code = await session;
     const out = text();
     assert.equal(code, 0);
@@ -381,7 +381,7 @@ const checks: [string, () => Promise<void> | void][] = [
         );
       },
     });
-    await feed(['1', '2', 'dev', 'secret pass', '1', '', '', 'n', '', '2']);
+    await feed(['1', '2', 'dev', 'secret pass', '1', '', '', 'n', '', '', '2']);
     const code = await session;
     const out = text();
     assert.equal(code, 0);
@@ -391,8 +391,8 @@ const checks: [string, () => Promise<void> | void][] = [
     assert.ok(out.includes('TAPD_NICK_NAME=dev-user'));
     assert.ok(
       out.includes(
-        `claude mcp add tapd -e TAPD_API_USER=dev -e TAPD_API_PASSWORD='secret pass' ` +
-          `-e TAPD_NICK_NAME=dev-user -- npx -y @xihe-lab/tapd-mcp-server`,
+        `claude mcp add -s user tapd -e TAPD_API_USER=dev -e TAPD_API_PASSWORD='secret pass' ` +
+          `-e TAPD_NICK_NAME=dev-user -- npx -y @xihe-lab/tapd-mcp-server@latest`,
       ),
       '打印命令需含 shell 转义的明文凭据',
     );
@@ -413,7 +413,7 @@ const checks: [string, () => Promise<void> | void][] = [
       cwd: '/tmp/fake-project',
     };
     const session = runInit(deps);
-    await feed(['1', '1', 'tok-abcdef123456', '', '', 'n', '', '3']);
+    await feed(['1', '1', 'tok-abcdef123456', '', '', 'n', '', '', '3']);
     const code = await session;
     const out = text();
     assert.equal(code, 0);
@@ -454,7 +454,7 @@ const checks: [string, () => Promise<void> | void][] = [
     // 桩让 client/auth/token 三问不消费输入行：先让出事件循环跑完桩链，
     // 等昵称问注册后再喂行，否则首行被 readline 丢弃导致后续行错位挂起
     await new Promise<void>((resolve) => setImmediate(resolve));
-    await feed(['', '', '', '']);
+    await feed(['', '', '', '', '']);
     const code = await session;
     const out = text();
     assert.equal(code, 0);
@@ -477,7 +477,7 @@ const checks: [string, () => Promise<void> | void][] = [
       color: true,
       verify: (): Promise<VerifyResult> => Promise.resolve({ ok: true, nick: 'robertyang' }),
     });
-    await feed(['3', '1', 'tok-abcdef123456', '', '', '', '']);
+    await feed(['3', '1', 'tok-abcdef123456', '', '', '', '', '']);
     const code = await session;
     const out = text();
     assert.equal(code, 0);
@@ -496,7 +496,7 @@ const checks: [string, () => Promise<void> | void][] = [
       output,
       verify: (): Promise<VerifyResult> => Promise.resolve({ ok: true, nick: 'n' }),
     });
-    await feed(['3', '1', 'tok-abcdef123456', '', '', '', '']);
+    await feed(['3', '1', 'tok-abcdef123456', '', '', '', '', '']);
     const code = await session;
     assert.equal(code, 0);
     assert.ok(!text().includes('\x1b['), '非 TTY 输出流应自动降级为纯文本');

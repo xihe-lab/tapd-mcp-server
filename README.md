@@ -6,6 +6,24 @@
 
 TAPD 是腾讯敏捷研发管理平台，覆盖需求、计划、研发、测试、发布研发全生命周期。通过 [MCP (Model Context Protocol)](https://modelcontextprotocol.io/) 接入 Claude、Cursor 等 AI 助手，用自然语言管理需求、缺陷、任务和迭代。
 
+## 🚀 一键引导安装（2.2.0 新增，推荐）
+
+```bash
+npx @xihe-lab/tapd-mcp-server init
+```
+
+在终端执行上面的命令，安装向导会带你分步完成全部配置，无需手动拼写一长串环境变量：
+
+1. 选择目标客户端（Claude Code / Cursor / 仅输出配置 JSON）
+2. 选择鉴权方式（个人令牌 `TAPD_ACCESS_TOKEN` 推荐 / API 账号密码）并输入凭据（**输入不回显明文**）
+3. 自动调用 `/users/info` 校验连通性，自动回填 `TAPD_NICK_NAME`
+4. 输入默认项目 ID（可选，`TAPD_DEFAULT_WORKSPACE_ID`）
+5. 可选配置只读模式（`TAPD_PERMISSION_MODE=readonly`）、每日工时上限（`TAPD_MAX_DAILY_EFFORT`）与安装版本（默认 `@latest`）
+
+选项用 `↑`/`↓` 或 `j`/`k` 移动、回车确认，`Ctrl+C` 随时退出。Claude Code 默认注册为 `claude mcp add -s user`（全局生效，所有项目可用），也可改为仅当前目录（`local`）或写入当前目录 `.mcp.json`（项目级配置）；Cursor 打印配置片段，可选写入 `.cursor/mcp.json`。生成的配置统一指向 `@xihe-lab/tapd-mcp-server@latest`，后续新版本自动生效。
+
+> 没有个人令牌？先看下方 [获取凭证](#1-获取凭证)；非交互终端（管道 / CI）不支持向导，请改用 [手动配置](#方式二一键安装命令)。
+
 ## 系统要求
 
 - Node.js >= 18.0.0
@@ -32,20 +50,8 @@ TAPD 是腾讯敏捷研发管理平台，覆盖需求、计划、研发、测试
 
 #### 方式一：交互式引导安装（2.2.0 新增，推荐）
 
-不想手动拼一长串环境变量，可以让安装向导带你走完整个配置：
+即顶部「一键引导安装」，执行 `npx @xihe-lab/tapd-mcp-server init` 按提示完成即可。
 
-```bash
-npx @xihe-lab/tapd-mcp-server init
-```
-
-向导会分步引导：
-
-1. 选择目标客户端（Claude Code / Cursor / 仅输出配置 JSON）
-2. 选择鉴权方式（个人令牌 `TAPD_ACCESS_TOKEN` 推荐 / API 账号密码）并输入凭据
-3. 自动调用 `/users/info` 校验连通性，自动回填 `TAPD_NICK_NAME`，并可选列出项目供选择 `TAPD_DEFAULT_WORKSPACE_ID`
-4. 可选配置只读模式（`TAPD_PERMISSION_MODE=readonly`）与每日工时上限（`TAPD_MAX_DAILY_EFFORT`）
-
-完成后直接执行 `claude mcp add`（Claude Code）或写入 `.mcp.json`（Cursor），也可只打印配置片段手动粘贴。连通性校验失败会给出明确原因并允许重试；非交互终端（管道 / CI）不支持向导，请改用下方手动方式。
 
 #### 方式二：一键安装命令
 
