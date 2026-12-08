@@ -25,9 +25,12 @@ import type {
 import {
   buildClaudeAddArgs,
   buildClaudeAddCommand,
+  buildClaudeRemoveArgs,
   buildMcpEnv,
   buildMcpJsonSnippet,
   createStyles,
+  DEFAULT_SERVER_NAME,
+  isValidServerName,
   maskSecret,
   mergeMcpJson,
   readSecret,
@@ -182,6 +185,38 @@ const checks: [string, () => Promise<void> | void][] = [
   }],
   ['mergeMcpJson: 已有内容非法 JSON 时抛错（不静默丢弃用户配置）', () => {
     assert.throws(() => mergeMcpJson('not json {{{', {}));
+  }],
+
+  // ---- MCP 服务名称（默认 tapd，可换名并存） ----
+  ['isValidServerName: 合法名放行，非法名拒绝', () => {
+    assert.equal(DEFAULT_SERVER_NAME, 'tapd');
+    for (const ok of ['tapd', 'tapd-rc', 'tapd_2', 'T7']) assert.ok(isValidServerName(ok), ok);
+    for (const bad of ['', '-tapd', 'tap d', 'tapd/name', '名', 'a'.repeat(65)]) {
+      assert.ok(!isValidServerName(bad), JSON.stringify(bad));
+    }
+  }],
+  ['serverName: 未传时所有产物沿用 tapd（与旧行为逐字节一致）', () => {
+    assert.equal(buildClaudeAddCommand({ TAPD_ACCESS_TOKEN: 't' }, 'user'), 'claude mcp add -s user tapd -e TAPD_ACCESS_TOKEN=t -- npx -y @xihe-lab/tapd-mcp-server@latest');
+    assert.deepEqual(buildClaudeRemoveArgs('user'), ['mcp', 'remove', '-s', 'user', 'tapd']);
+    assert.deepEqual(buildClaudeRemoveArgs('local'), ['mcp', 'remove', 'tapd']);
+    assert.ok(buildMcpJsonSnippet({ TAPD_ACCESS_TOKEN: 't' }).includes('"tapd": {'));
+  }],
+  ['serverName: 自定义名贯穿片段 / add / remove / merge，不覆盖已有 tapd', () => {
+    const spec = { serverName: 'tapd-rc', versionTag: 'rc' };
+    const snippet = JSON.parse(buildMcpJsonSnippet({ TAPD_ACCESS_TOKEN: 't' }, spec)) as { mcpServers: Record<string, { args: string[] }> };
+    assert.deepEqual(Object.keys(snippet.mcpServers), ['tapd-rc']);
+    assert.deepEqual(snippet.mcpServers['tapd-rc'].args, ['-y', '@xihe-lab/tapd-mcp-server@rc']);
+    assert.equal(
+      buildClaudeAddCommand({ TAPD_ACCESS_TOKEN: 't' }, 'project', spec),
+      "claude mcp add -s project tapd-rc -e TAPD_ACCESS_TOKEN=t -- npx -y @xihe-lab/tapd-mcp-server@rc",
+    );
+    assert.deepEqual(buildClaudeAddArgs({ TAPD_ACCESS_TOKEN: 't' }, 'project', spec).slice(0, 6), ['mcp', 'add', '-s', 'project', 'tapd-rc', '-e']);
+    assert.deepEqual(buildClaudeRemoveArgs('project', spec), ['mcp', 'remove', '-s', 'project', 'tapd-rc']);
+    // 已有 tapd 与 other 时，换名写入应三者并存
+    const existing = JSON.stringify({ mcpServers: { tapd: { command: 'x' }, other: { command: 'y' } } });
+    const merged = JSON.parse(mergeMcpJson(existing, { TAPD_ACCESS_TOKEN: 't' }, spec)) as { mcpServers: Record<string, unknown> };
+    assert.deepEqual(Object.keys(merged.mcpServers).sort(), ['other', 'tapd', 'tapd-rc']);
+    assert.deepEqual(merged.mcpServers.tapd, { command: 'x' });
   }],
 
   // ---- ANSI 配色与降级 ----
@@ -381,7 +416,9 @@ const checks: [string, () => Promise<void> | void][] = [
         );
       },
     });
-    await feed(['1', '2', 'dev', 'secret pass', '1', '', '', 'n', '', '', '1', '2']);
+    // 客户端 claude / basic / 用户 / 密码 / 重试 / 昵称 / 项目 / 只读 / 工时 / 版本 / 名称(默认) / 级别 user(1) / 仅打印(2)
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await feed(['1', '2', 'dev', 'secret pass', '1', '', '', 'n', '', '', '', '1', '2']);
     const code = await session;
     const out = text();
     assert.equal(code, 0);
@@ -397,6 +434,52 @@ const checks: [string, () => Promise<void> | void][] = [
       '打印命令需含 shell 转义的明文凭据',
     );
   }],
+  ['E2E claude/自定义名称直接执行：先 remove 同名旧条目再 add，名称贯穿两步', async () => {
+    const { input, output, text, feed } = scriptIo();
+    const calls: string[][] = [];
+    const session = runInit({
+      isTty: () => true,
+      input,
+      output,
+      verify: (): Promise<VerifyResult> => Promise.resolve({ ok: true, nick: 'dev-user' }),
+      execClaudeAdd: (args) => {
+        calls.push([...args]);
+        return Promise.resolve(0);
+      },
+    });
+    // 客户端 claude / token / 项目(回车) / 只读 n / 工时(回车) / 版本(回车) / 名称 tapd-rc / 级别 local(3) / 执行方式 直接执行(1)
+    // 先让出事件循环等首个问句注册，否则首行被 readline 丢弃导致后续行错位挂起
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await feed(['1', '1', 'tok-abcdef123456', '', '', 'n', '', '', 'tapd-rc', '3', '1']);
+    const code = await session;
+    const out = text();
+    assert.equal(code, 0);
+    assert.equal(calls.length, 2, '直接执行应先 remove 再 add');
+    assert.deepEqual(calls[0], ['mcp', 'remove', 'tapd-rc'], 'local 级别 remove 不带 -s');
+    assert.equal(calls[1][0], 'mcp');
+    assert.equal(calls[1][1], 'add');
+    assert.equal(calls[1][2], 'tapd-rc', 'add 命令使用自定义名称');
+    assert.ok(out.includes('MCP_NAME=tapd-rc'), '汇总展示自定义名称');
+    assert.ok(out.includes('已注册到 Claude Code（当前目录 local scope'));
+  }],
+  ['E2E 非法服务名称提示重输，回车回落默认 tapd', async () => {
+    const { input, output, text, feed } = scriptIo();
+    const session = runInit({
+      isTty: () => true,
+      input,
+      output,
+      verify: (): Promise<VerifyResult> => Promise.resolve({ ok: true, nick: 'dev-user' }),
+    });
+    // 客户端 claude / token / 项目 / 只读 / 工时 / 版本 / 名称非法 "tap d" → 重输回车 / 级别 user(1) / 执行方式 仅打印(2)
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await feed(['1', '1', 'tok-abcdef123456', '', '', 'n', '', '', 'tap d', '', '1', '2']);
+    const code = await session;
+    const out = text();
+    assert.equal(code, 0);
+    assert.ok(out.includes('服务名称只能包含字母、数字'), '非法名应给出明确提示');
+    assert.ok(out.includes('claude mcp add -s user tapd '), '回车后回落默认名 tapd');
+    assert.ok(!out.includes('MCP_NAME='), '默认名不额外展示 MCP_NAME 行');
+  }],
   ['E2E claude/local 级别仅生成配置片段：打印命令不带 -s，且不写文件', async () => {
     const { input, output, text, feed } = scriptIo();
     const writes: string[] = [];
@@ -410,8 +493,9 @@ const checks: [string, () => Promise<void> | void][] = [
         return Promise.resolve();
       },
     });
-    // 客户端 claude / token / 级别 local(3) / 执行方式 仅打印(2)
-    await feed(['1', '1', 'tok-abcdef123456', '', '', 'n', '', '', '3', '2']);
+    // 客户端 claude / token / 项目 / 只读 / 工时 / 版本 / 名称(默认) / 级别 local(3) / 执行方式 仅打印(2)
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await feed(['1', '1', 'tok-abcdef123456', '', '', 'n', '', '', '', '3', '2']);
     const code = await session;
     const out = text();
     assert.equal(code, 0);
@@ -438,8 +522,9 @@ const checks: [string, () => Promise<void> | void][] = [
       cwd: '/tmp/fake-project',
     };
     const session = runInit(deps);
-    // 客户端 claude / token / 级别 project(2) / 执行方式 直接写入 .mcp.json(3)
-    await feed(['1', '1', 'tok-abcdef123456', '', '', 'n', '', '', '2', '3']);
+    // 客户端 claude / token / 项目 / 只读 / 工时 / 版本 / 名称(默认) / 级别 project(2) / 直接写入 .mcp.json(3)
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await feed(['1', '1', 'tok-abcdef123456', '', '', 'n', '', '', '', '2', '3']);
     const code = await session;
     const out = text();
     assert.equal(code, 0);
@@ -479,8 +564,9 @@ const checks: [string, () => Promise<void> | void][] = [
     });
     // 桩让 client/auth/token 三问不消费输入行：先让出事件循环跑完桩链，
     // 等昵称问注册后再喂行，否则首行被 readline 丢弃导致后续行错位挂起
+    // （claude 路径：昵称 / 项目 / 只读 / 工时 / 版本 / 服务名称 六行均走 ask）
     await new Promise<void>((resolve) => setImmediate(resolve));
-    await feed(['', '', '', '', '']);
+    await feed(['', '', '', '', '', '']);
     const code = await session;
     const out = text();
     assert.equal(code, 0);

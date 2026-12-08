@@ -96,27 +96,55 @@ export function buildMcpEnv(answers: InitAnswers): Record<string, string> {
   return env;
 }
 
-/** mcpServers.tapd 条目（.mcp.json / .cursor/mcp.json / 粘贴片段同构） */
+export const DEFAULT_SERVER_NAME = 'tapd';
+
+/** MCP 服务名：mcpServers 键与 claude mcp add/remove 的 server 名 */
+const SERVER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+export function isValidServerName(name: string): boolean {
+  return SERVER_NAME_RE.test(name) && name.length <= 64;
+}
+
+/** 配置生成公共参数：serverName 为 mcpServers 键；versionTag 为安装版本 */
+export interface SpecOptions {
+  serverName?: string;
+  versionTag?: string;
+}
+
+function resolveName(serverName?: string): string {
+  return serverName ?? DEFAULT_SERVER_NAME;
+}
+
+/** mcpServers.<name> 条目（.mcp.json / .cursor/mcp.json / 粘贴片段同构） */
 function buildTapdEntry(env: Record<string, string>, versionTag = DEFAULT_VERSION_TAG): Record<string, unknown> {
   return { command: 'npx', args: ['-y', packageSpec(versionTag)], env };
 }
 
 /** 标准配置片段（可直接粘贴到支持 mcpServers 的客户端配置中） */
-export function buildMcpJsonSnippet(env: Record<string, string>, versionTag = DEFAULT_VERSION_TAG): string {
-  return JSON.stringify({ mcpServers: { tapd: buildTapdEntry(env, versionTag) } }, null, 2);
+export function buildMcpJsonSnippet(env: Record<string, string>, options: SpecOptions = {}): string {
+  const name = resolveName(options.serverName);
+  return JSON.stringify({ mcpServers: { [name]: buildTapdEntry(env, options.versionTag) } }, null, 2);
 }
 
 /** `claude mcp add` 的参数序列（spawn 无 shell 执行，值不做转义） */
 export function buildClaudeAddArgs(
   env: Record<string, string>,
   scope?: 'local' | 'user' | 'project',
-  versionTag = DEFAULT_VERSION_TAG,
+  options: SpecOptions = {},
 ): string[] {
   const args = ['mcp', 'add'];
   if (scope !== undefined && scope !== 'local') args.push('-s', scope);
-  args.push('tapd');
+  args.push(resolveName(options.serverName));
   for (const [key, value] of Object.entries(env)) args.push('-e', `${key}=${value}`);
-  args.push('--', 'npx', '-y', packageSpec(versionTag));
+  args.push('--', 'npx', '-y', packageSpec(options.versionTag));
+  return args;
+}
+
+/** `claude mcp remove` 参数：直接 add 前先清掉同 scope 同名旧条目，避免 already exists 中断 */
+export function buildClaudeRemoveArgs(scope?: 'local' | 'user' | 'project', options: SpecOptions = {}): string[] {
+  const args = ['mcp', 'remove'];
+  if (scope !== undefined && scope !== 'local') args.push('-s', scope);
+  args.push(resolveName(options.serverName));
   return args;
 }
 
@@ -129,13 +157,13 @@ export function shellQuote(value: string): string {
 export function buildClaudeAddCommand(
   env: Record<string, string>,
   scope?: 'local' | 'user' | 'project',
-  versionTag = DEFAULT_VERSION_TAG,
+  options: SpecOptions = {},
 ): string {
   const parts = ['claude', 'mcp', 'add'];
   if (scope !== undefined && scope !== 'local') parts.push('-s', scope);
-  parts.push('tapd');
+  parts.push(resolveName(options.serverName));
   for (const [key, value] of Object.entries(env)) parts.push('-e', `${key}=${shellQuote(value)}`);
-  parts.push('--', 'npx', '-y', packageSpec(versionTag));
+  parts.push('--', 'npx', '-y', packageSpec(options.versionTag));
   return parts.join(' ');
 }
 
@@ -149,16 +177,18 @@ export function maskSecret(value: string): string {
 
 /**
  * 生成写入 .mcp.json / .cursor/mcp.json 的内容：保留文件里已有的其他配置，
- * 只新增/覆盖 mcpServers.tapd。existing 不是合法 JSON 时抛错，由调用方
+ * 只新增/覆盖 mcpServers.<name>。existing 不是合法 JSON 时抛错，由调用方
  * 提示用户确认覆盖（绝不静默丢弃用户已有配置）。
  */
 export function mergeMcpJson(
   existing: string | null,
   env: Record<string, string>,
-  versionTag = DEFAULT_VERSION_TAG,
+  options: SpecOptions = {},
 ): string {
+  const name = resolveName(options.serverName);
+  const entry = buildTapdEntry(env, options.versionTag);
   if (existing === null || existing.trim() === '') {
-    return `${JSON.stringify({ mcpServers: { tapd: buildTapdEntry(env, versionTag) } }, null, 2)}\n`;
+    return `${JSON.stringify({ mcpServers: { [name]: entry } }, null, 2)}\n`;
   }
   const parsed: unknown = JSON.parse(existing);
   const root =
@@ -170,7 +200,7 @@ export function mergeMcpJson(
     typeof rawServers === 'object' && rawServers !== null && !Array.isArray(rawServers)
       ? { ...(rawServers as Record<string, unknown>) }
       : {};
-  servers.tapd = buildTapdEntry(env, versionTag);
+  servers[name] = entry;
   return `${JSON.stringify({ ...root, mcpServers: servers }, null, 2)}\n`;
 }
 
@@ -645,6 +675,19 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
     const maxDailyEffort = await askPositiveNumber('每日工时上限 TAPD_MAX_DAILY_EFFORT（小时，回车不设限）：');
     const versionInput = await ask(`安装版本（回车=${DEFAULT_VERSION_TAG}，可填 rc 或具体版本号）：`);
     const versionTag = versionInput !== '' ? versionInput : DEFAULT_VERSION_TAG;
+    const spec: SpecOptions = { versionTag };
+
+    if (client !== 'json') {
+      for (;;) {
+        const nameInput = await ask(`MCP 服务名称（回车=${DEFAULT_SERVER_NAME}；同名已存在可换名并存）：`);
+        if (nameInput === '') break;
+        if (isValidServerName(nameInput)) {
+          spec.serverName = nameInput;
+          break;
+        }
+        warn('服务名称只能包含字母、数字、- 和 _，且以字母或数字开头（最长 64）。');
+      }
+    }
 
     const answers: InitAnswers = {
       client,
@@ -662,12 +705,13 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
     say('');
     say(styles.step('—— 配置汇总 ——'));
     say(`  ${styles.key('PACKAGE')}=${packageSpec(versionTag)}`);
+    if (spec.serverName !== undefined) say(`  ${styles.key('MCP_NAME')}=${spec.serverName}`);
     for (const [key, value] of Object.entries(env)) {
       const shown = SECRET_KEYS.has(key) ? styles.secret(maskSecret(value)) : value;
       say(`  ${styles.key(key)}=${shown}`);
     }
 
-    /** 写 .mcp.json / .cursor/mcp.json：保留已有其他配置，只覆盖 mcpServers.tapd */
+    /** 写 .mcp.json / .cursor/mcp.json：保留已有其他配置，只覆盖 mcpServers.<name> */
     const writeConfigFile = async (relativePath: string): Promise<number> => {
       const filePath = join(deps.cwd ?? process.cwd(), relativePath);
       const doRead = deps.readFile ?? defaultReadFile;
@@ -678,31 +722,31 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
       } catch (error) {
         fail(`读取已有配置失败：${error instanceof Error ? error.message : String(error)}`);
         say('可手动粘贴以下配置：');
-        say(buildMcpJsonSnippet(env, versionTag));
+        say(buildMcpJsonSnippet(env, spec));
         return 1;
       }
       let content: string;
       if (existing !== null && existing.trim() !== '') {
         try {
-          content = mergeMcpJson(existing, env, versionTag);
+          content = mergeMcpJson(existing, env, spec);
         } catch {
           warn(`${relativePath} 已存在但不是合法 JSON，写入将无法保留原有内容。`);
           if (!(await askYesNo('仍要覆盖该文件吗', false))) {
             say('已取消写入。可手动粘贴以下配置：');
-            say(buildMcpJsonSnippet(env, versionTag));
+            say(buildMcpJsonSnippet(env, spec));
             return 1;
           }
-          content = mergeMcpJson(null, env, versionTag);
+          content = mergeMcpJson(null, env, spec);
         }
       } else {
-        content = mergeMcpJson(null, env, versionTag);
+        content = mergeMcpJson(null, env, spec);
       }
       try {
         await doWrite(filePath, content);
       } catch (error) {
         fail(`写入 ${relativePath} 失败：${error instanceof Error ? error.message : String(error)}`);
         say('可手动粘贴以下配置：');
-        say(buildMcpJsonSnippet(env, versionTag));
+        say(buildMcpJsonSnippet(env, spec));
         return 1;
       }
       ok(`已写入 ${filePath}`);
@@ -735,8 +779,10 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
           Object.entries(env).map(([k, v]) => [k, SECRET_KEYS.has(k) ? maskSecret(v) : v]),
         );
         say('');
-        say(`正在执行：${buildClaudeAddCommand(maskedEnv, scope, versionTag)}`);
-        const code = await (deps.execClaudeAdd ?? execClaudeAddDefault)(buildClaudeAddArgs(env, scope, versionTag));
+        say(`正在执行：${buildClaudeAddCommand(maskedEnv, scope, spec)}`);
+        // claude mcp add 对已存在同名 server 直接报错不覆盖：先 remove 同 scope 旧条目（不存在时静默忽略）
+        await (deps.execClaudeAdd ?? execClaudeAddDefault)(buildClaudeRemoveArgs(scope, spec));
+        const code = await (deps.execClaudeAdd ?? execClaudeAddDefault)(buildClaudeAddArgs(env, scope, spec));
         if (code === 0) {
           const scopeLabel = scope === 'user' ? '全局 user scope' : scope === 'project' ? '项目 project scope' : '当前目录 local scope';
           ok(`已注册到 Claude Code（${scopeLabel}，claude mcp list 可查看）。`);
@@ -744,17 +790,17 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
         }
         fail(code === -1 ? '未找到 claude 命令或无法启动。' : `claude mcp add 退出码 ${code}。`);
         say('可手动执行以下命令（含明文凭据，注意终端历史记录）：');
-        say(`  ${buildClaudeAddCommand(env, scope, versionTag)}`);
+        say(`  ${buildClaudeAddCommand(env, scope, spec)}`);
         return code > 0 ? code : 1;
       }
       if (action === 1) {
         say('');
-        say(buildClaudeAddCommand(env, scope, versionTag));
+        say(buildClaudeAddCommand(env, scope, spec));
         say('（命令含明文凭据，注意终端历史记录）');
         return 0;
       }
       say('');
-      say(buildMcpJsonSnippet(env, versionTag));
+      say(buildMcpJsonSnippet(env, spec));
       return 0;
     }
 
@@ -762,7 +808,7 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
       say('');
       say(`目标客户端：${styles.step('Cursor')}`);
       say('');
-      say(buildMcpJsonSnippet(env, versionTag));
+      say(buildMcpJsonSnippet(env, spec));
       if (await askYesNo('写入 .cursor/mcp.json', false)) {
         return await writeConfigFile(join('.cursor', 'mcp.json'));
       }
@@ -772,7 +818,7 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
     say('');
     say('配置片段（粘贴到客户端配置的 mcpServers 中）：');
     say('');
-    say(buildMcpJsonSnippet(env, versionTag));
+    say(buildMcpJsonSnippet(env, spec));
     return 0;
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') {
