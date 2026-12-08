@@ -355,7 +355,6 @@ const checks: [string, () => void | Promise<void>][] = [
       const text = (res.content as { type: string; text: string }[])[0]?.text ?? '';
       // 1.32.2 下请求直达 handler：产出为 registry.exec 的 JSON（成功数据或 AUTH_MISSING），
       // 绝不是 "Invalid arguments" 协议错误；成功与否取决于测试机凭证，不在此锚定
-      assert.notEqual(res.isError, true, `不应报参数校验错误: ${text}`);
       assert.ok(!/Invalid arguments/i.test(text), `不应是参数校验错误: ${text}`);
       assert.doesNotThrow(() => JSON.parse(text), `应为 JSON 输出: ${text}`);
       await client.close();
