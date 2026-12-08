@@ -10,7 +10,7 @@
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/bin/tapd-mcp-server.js",
     "dev": "tsx src/bin/tapd-mcp-server.ts",
-    "test": "tsx src/update-check.test.ts && tsx src/server.test.ts",
+    "test": "tsx src/update-check.test.ts && tsx src/server.test.ts && tsx src/init.test.ts",
     "test:integration": "tsx src/integration-test.ts",
     "type-check": "tsc --noEmit"
   },
@@ -46,7 +46,7 @@
     "LICENSE"
   ],
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.0.4",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@xihe-lab/tapd-core": "^2.1.1",
     "zod": "^3.25.76"
   },

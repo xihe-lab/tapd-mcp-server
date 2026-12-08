@@ -124,9 +124,9 @@ const checks: [string, () => Promise<void> | void][] = [
     assert.ok(notice !== null);
     assert.match(notice, /tapd-core 有新版本可用（2\.0\.0-rc\.9）/);
   }],
-  ['buildUpdateNotice: 升级目标为 2.1.0 系列（含 rc prerelease）时附带分级挂载行为变更提示', () => {
+  ['buildUpdateNotice: 升级目标为 2.1.x 系列（含 rc prerelease）时附带分级挂载行为变更提示', () => {
     // GA 与 rc prerelease 均携带行为变更：2.1.0-rc.1 起默认仅挂载工作台 8 域
-    for (const remote of ['2.1.0-rc.1', '2.1.0', '2.2.0']) {
+    for (const remote of ['2.1.0-rc.1', '2.1.0', '2.1.1']) {
       const notice = buildUpdateNotice(
         { server: '2.0.2', core: '2.0.2' },
         { server: remote, core: remote },
@@ -135,6 +135,22 @@ const checks: [string, () => Promise<void> | void][] = [
       assert.match(notice, /默认仅挂载工作台常用工具/);
       assert.match(notice, /tapd_discover_tools/);
       assert.match(notice, /TAPD_TOOLSETS=all/);
+      assert.doesNotMatch(notice, /紧凑序列化/);
+    }
+  }],
+  ['buildUpdateNotice: 升级目标为 2.2.0 系列时附带 2.2 行为变更提示（结果瘦身 / annotations / story-step / init）', () => {
+    for (const remote of ['2.2.0-rc.1', '2.2.0']) {
+      const notice = buildUpdateNotice(
+        { server: '2.1.1', core: '2.1.1' },
+        { server: remote, core: remote },
+      );
+      assert.ok(notice !== null);
+      assert.match(notice, /紧凑序列化/);
+      assert.match(notice, /TAPD_MCP_FULL_JSON=1/);
+      assert.match(notice, /story-step/);
+      assert.match(notice, /npx @xihe-lab\/tapd-mcp-server init/);
+      assert.match(notice, /TAPD_TOOLSETS=all/);
+      assert.doesNotMatch(notice, /默认仅挂载工作台常用工具/);
     }
   }],
   ['buildUpdateNotice: 升级目标为 2.0.x 时不附带行为变更提示', () => {
@@ -153,6 +169,15 @@ const checks: [string, () => Promise<void> | void][] = [
     );
     assert.ok(notice !== null);
     assert.match(notice, /TAPD_TOOLSETS=all/);
+  }],
+  ['buildUpdateNotice: 仅内核指向 2.2.0 系列也提示 2.2 行为变更（lockstep 任一先行）', () => {
+    const notice = buildUpdateNotice(
+      { server: '2.1.1', core: '2.1.1' },
+      { server: null, core: '2.2.0' },
+    );
+    assert.ok(notice !== null);
+    assert.match(notice, /紧凑序列化/);
+    assert.match(notice, /story-step/);
   }],
 
   // ---- 端到端（注入探针与出口） ----

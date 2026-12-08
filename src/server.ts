@@ -13,7 +13,12 @@
  *     exec 层 READ_ONLY_BLOCKED 双保险。
  *
  * ListTools 覆写沿用 P0-1/P0-3 设计：tools/list 载荷由 core 的 buildToolsListPayload
- * 一体产出（转换 + slim + annotations），且只包含当前已激活（registered）的工具 + discover。
+ * 一体产出（转换 + slim + annotations + _meta），且只包含当前已激活（registered）的工具 + discover。
+ *
+ * 2.2.0（FSD §3.1–§3.4）：F1 SDK ≥1.32.2（callTool 兼容无 arguments 键）；F2 createServer(env)
+ * 动态 instructions（800 字符上限）；F3 discover _meta anthropic/alwaysLoad + ToolDef._meta 透出；
+ * F4 结果序列化统一走 core 的 serializeToolResult（紧凑 + 去空值，TAPD_MCP_FULL_JSON=1 回退）；
+ * F5 annotations 四类派生（core）；F6 TAPD_STRICT_CONFIRM=1 注入 requiresUserInteraction。
  */
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -22,12 +27,14 @@ import { ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import type { ToolDef } from '@xihe-lab/tapd-core';
 import {
+  STRICT_CONFIRM_TOOLS,
   TOOLSET_DEFINITIONS,
   ToolRegistry,
   TapdClient,
   buildToolsListPayload,
   resolveStartupTools,
   resolveWrite,
+  serializeToolResult,
 } from '@xihe-lab/tapd-core';
 import { checkForUpdate, readLocalVersions } from './update-check.js';
 
@@ -44,6 +51,39 @@ function getTapdClient(): TapdClient {
 /** P2-1（FSD §3.7）：TAPD_PERMISSION_MODE=readonly（大小写不敏感）进入只读档 */
 export function isReadonlyMode(env: Record<string, string | undefined> = process.env): boolean {
   return (env.TAPD_PERMISSION_MODE ?? '').trim().toLowerCase() === 'readonly';
+}
+
+// F2（2.2.0 FSD §3.4）：server instructions 动态文案。instructions 是常驻上下文，
+// 800 字符硬上限——追加域过多时域清单折叠降级，保证不超限。
+const INSTRUCTIONS_INTRO = 'TAPD 研发协作工具（需求、缺陷、任务、迭代、测试、知识库等）。';
+const INSTRUCTIONS_TAIL =
+  '项目 ID 可由 TAPD_DEFAULT_WORKSPACE_ID 提供；所有长 ID 以字符串传递。' +
+  '写操作前先用查询工具读取当前值。' +
+  '列表默认返回 30 条，需要更多用 limit / page，字段太多用 fields 裁剪。';
+const READONLY_SUFFIX = '当前为只读模式，写工具不可用。';
+const INSTRUCTIONS_MAX_LENGTH = 800;
+
+export function buildInstructions(env: Record<string, string | undefined> = process.env): string {
+  const { toolsets } = resolveStartupTools(env);
+  const active = TOOLSET_DEFINITIONS.filter((d) => toolsets.includes(d.id));
+  const rest = TOOLSET_DEFINITIONS.filter((d) => !toolsets.includes(d.id));
+  const readonlyMode = isReadonlyMode(env);
+
+  let text =
+    `${INSTRUCTIONS_INTRO}启动时只挂载 ${active.length} 个域：${active.map((d) => d.label).join('、')}。` +
+    (rest.length > 0
+      ? `其余域（${rest.map((d) => d.label).join('、')}）需先调用 tapd_discover_tools 查看并激活后再使用。`
+      : '') +
+    INSTRUCTIONS_TAIL +
+    (readonlyMode ? READONLY_SUFFIX : '');
+
+  if (text.length > INSTRUCTIONS_MAX_LENGTH) {
+    text =
+      `${INSTRUCTIONS_INTRO}已挂载 ${active.length} 个域（调 tapd_discover_tools 查看）。` +
+      INSTRUCTIONS_TAIL +
+      (readonlyMode ? READONLY_SUFFIX : '');
+  }
+  return text;
 }
 
 /**
@@ -80,7 +120,7 @@ const DISCOVER_INPUT_SCHEMA: any = z.object({
     .describe('要激活的工具集 id（见无参调用返回的列表；all = 全部域）。缺省 = 只列表不激活'),
 });
 
-export function createServer(): McpServer {
+export function createServer(env: Record<string, string | undefined> = process.env): McpServer {
   const server = new McpServer(
     {
       name: 'tapd-mcp-server',
@@ -89,7 +129,8 @@ export function createServer(): McpServer {
     // 声明 logging 能力：SDK 的 sendLoggingMessage 仅在 capabilities.logging
     // 存在时才真正发出 notifications/message，否则静默丢弃。
     // tools + listChanged 能力由 SDK 在首次 server.tool() 时自动登记，无需显式声明。
-    { capabilities: { logging: {} } },
+    // F2：instructions 按实际生效配置动态生成（分级挂载 / readonly 如实反映）。
+    { capabilities: { logging: {} }, instructions: buildInstructions(env) },
   );
 
   return server;
@@ -139,20 +180,29 @@ export function registerTools(
       async (args: unknown) => {
         const result = await registry.exec(tool.name, args, { entry: 'mcp', readOnly: readOnlyMode }, getTapdClient);
         if (result.ok) {
+          // F14（2.2.0 FSD §3.12）个人令牌配额感知：takeUsageSnapshot 读后清空。
+          // 并发下快照可能取到相邻请求的 usage（同一账号当日配额，数值偏差 1–2 次无害）。
+          const usage = client?.takeUsageSnapshot();
+          let text = serializeToolResult(result.data, env);
+          if (usage && usage.limit > 0 && usage.remaining < usage.limit * 0.2) {
+            text += `\n个人令牌今日配额仅剩 ${usage.remaining}/${usage.limit} 次，建议收敛调用或明日再续。`;
+          }
           return {
             content: [
               {
                 type: 'text' as const,
-                text: JSON.stringify(result.data, null, 2),
+                text,
               },
             ],
+            ...(usage ? { _meta: { personal_token_usage: usage } } : {}),
           };
         }
+        // F4：错误结果（isError:true）与成功结果同一序列化通道（紧凑 + 去空值）
         return {
           content: [
             {
               type: 'text' as const,
-              text: JSON.stringify({ error: result.error?.message }, null, 2),
+              text: serializeToolResult({ error: result.error?.message }, env),
             },
           ],
           isError: true,
@@ -204,7 +254,7 @@ export function registerTools(
   };
 
   const textResult = (payload: unknown, isError = false) => ({
-    content: [{ type: 'text' as const, text: JSON.stringify(payload, null, 2) }],
+    content: [{ type: 'text' as const, text: serializeToolResult(payload, env) }],
     ...(isError ? { isError: true } : {}),
   });
 
@@ -213,6 +263,8 @@ export function registerTools(
     name: DISCOVER_TOOL_NAME,
     description: buildDiscoverDescription(),
     inputSchema: DISCOVER_INPUT_SCHEMA,
+    // F3：Claude Code 默认延迟加载工具定义，alwaysLoad 让入口工具免搜索直达
+    _meta: { 'anthropic/alwaysLoad': true },
     // eslint-disable-next-line @typescript-eslint/require-await -- ToolDef.handler 签名要求 async；占位实现同步抛出
     handler: async () => {
       throw new Error('discover is dispatched inline, not via registry.exec');
@@ -263,15 +315,17 @@ export function registerTools(
 
   // P0-1/P0-3（迭代 1139814312001000122）：覆写 ListTools 处理器——
   // SDK 内部 zod→JSON 转换不可注入 slim 逻辑，改由 core 的 buildToolsListPayload
-  // 一体产出（转换 + slim + annotations），与 exportSchemas 字节级一致。
+  // 一体产出（转换 + slim + annotations + _meta），与 exportSchemas 的 inputSchema 一致。
   // P1-3：载荷只含当前已激活（registered）的工具 + discover——未注册工具不出现在
   // 客户端工具清单里（可见性即权限边界）。必须在首次 server.tool() 之后安装本覆写
   //（SDK 首次注册工具时才初始化工具处理器并自动登记 listChanged 能力）。
+  // F6：TAPD_STRICT_CONFIRM=1 时严格确认集工具注入 requiresUserInteraction。
+  const strictConfirmTools = env.TAPD_STRICT_CONFIRM === '1' ? STRICT_CONFIRM_TOOLS : undefined;
   // eslint-disable-next-line @typescript-eslint/require-await
   server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: [
-      ...buildToolsListPayload(tools.filter((t) => registered.has(t.name))),
-      ...buildToolsListPayload([discoverTool]),
+      ...buildToolsListPayload(tools.filter((t) => registered.has(t.name)), { strictConfirmTools }),
+      ...buildToolsListPayload([discoverTool], { strictConfirmTools }),
     ],
   }));
 
@@ -279,7 +333,7 @@ export function registerTools(
 }
 
 export async function start(tools: ToolDef[], env: Record<string, string | undefined> = process.env): Promise<void> {
-  const server = createServer();
+  const server = createServer(env);
   const { warnings } = registerTools(server, tools, env);
 
   const transport = new StdioServerTransport();

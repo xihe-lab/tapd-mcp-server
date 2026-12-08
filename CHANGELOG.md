@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-08
+
+迭代 1139814312001000142（专项：MCP 宿主适配、结果瘦身与 TAPD 能力对齐）。工具面 216 → 227 工具 / 27 → 30 工具集；默认面 8 域 87 工具（user 域 +3 待办、story 域 -1 story_steps 迁出）。
+
+### Added
+
+- **server instructions**（F2）：`createServer` 按实际生效配置动态生成——默认集、`TAPD_TOOLSETS` 追加域、readonly 档如实反映，Claude Code 会话启动即知分级挂载与激活方式；800 字符硬上限（超限时域清单折叠降级）
+- **discover 直载**（F3）：`tapd_discover_tools` 带 `_meta: {"anthropic/alwaysLoad": true}`，Claude Code 工具搜索开启时会话首轮即可直接调用，无需先搜索；其他客户端忽略该字段无副作用
+- **交互式引导安装**（F18）：`npx @xihe-lab/tapd-mcp-server init` 分步引导（目标客户端选择 / 鉴权方式与凭据 / 自动调 `/users/info` 校验连通性并回填昵称 / 可选列出项目选默认 workspace / 可选只读档与每日工时上限），生成 `claude mcp add` 命令、写入 `.mcp.json` 或仅打印配置片段；无参数启动 stdio server 行为不变
+- **我的待办三工具**（F7，user 域 4→7，默认集）：`tapd_get_todo_stories` / `tapd_get_todo_bugs` / `tapd_get_todo_tasks`；仅支持用户态凭证（个人令牌 / OAuth），Basic 凭证前置拦截返回 `TAPD_USER_CONTEXT_REQUIRED` 指引（不发网络请求）
+- **story-step / checklist / company 三个新工具集 + 关联文档**（F8/F9/F10/F13）：story-step（需求节点查询 / 推进 `tapd_update_story_step_status` / 重置 `tapd_reset_story_steps`）；checklist（检查清单增查改删，需项目开通检查清单应用，未开通 422 明确指引）；attachment 域新增 `tapd_relate_document`（幂等关联项目文档，重复关联返回既有关联 ID）；company 新域 `tapd_get_license_info`（企业授权信息）
+- **个人令牌配额感知**（F14）：oauth GET 请求自动带 `with_usage=1`，剩余额度低于上限 20% 时结果追加提醒；`TAPD_MCP_USAGE_HINT=off` 关闭；非个人令牌不出现任何配额信息
+- **TAPD_STRICT_CONFIRM=1**（F6）：14 个不可逆操作（批量更新 3 / 类型转换 1 / 删除移除 8 / 迭代锁定解锁 2，与 tapd-pm skill L2/L3 对齐）输出 `anthropic/requiresUserInteraction`，Claude Code auto 模式下仍强制弹人工确认；默认关闭，开启前行为与 2.1.1 一致
+- **TAPD_MAX_DAILY_EFFORT**（F17）：配置每日工时上限（小时）后，`tapd_create_timesheet` / `tapd_update_timesheet` 写入前校验「当日已填 + 本次填报」（更新先扣原记录额度），超限拦截且不发起写请求；未配置行为不变
+- README 增「个人令牌须知」「从 2.1 升级到 2.2」章节、init 引导安装说明与环境变量表 4 个新变量；WORKFLOWS.md 增「我的待办处理」「检查清单核对」场景，域速查更新至 30 域
+
+### Changed
+
+- **【行为变更】工具结果紧凑序列化 + 去空值**（F4）：递归删除 `''`/`null`/`undefined` 键后紧凑输出——默认 30 条需求结果实测 241,768 字符 → 约 4 万，模型直接读到数据而非被客户端存盘的大文件；`0`/`'0'`/`false`/`[]`/`{}` 保留，非空字段语义等价（单测锚定）；成功与 `isError:true` 一视同仁；**回退开关 `TAPD_MCP_FULL_JSON=1` 与 2.1.x 输出逐字节一致**
+- **【行为变更】annotations 四类细化**（F5）：31 个新增类工具（create/add/copy/upload 等）`destructiveHint` true → false（按 MCP 规范语义修正，非行为放宽）；更新类保持 destructiveHint、幂等白名单（初版仅 relate_document）加标 `idempotentHint`；顺带修复 `tapd_change_workitem_type` 在 tools/list 被误标 readOnlyHint 的标注缺陷
+- **【行为变更】`tapd_get_story_steps` 修正**（F9）：路径 `/stories/steps` → `/stories/get_story_step_list`（原自造路径实测 403），参数收敛为 `workspace_id` + `story_id`（原 `limit`/`page`/`fields` 官方端点不支持、本就无效），并移出默认集转入 story-step 域——兜底 `TAPD_TOOLSETS=story-step` 或 `TAPD_TOOLSETS=all`
+- **【行为变更】游标翻页返回结构**（F12）：6 个列表工具满页时返回 `{data, next_cursor, hint}`、不满页仍为数组（双形态）；不传 `cursor` 即旧行为
+- MCP SDK 下限 `^1.0.4` → `^1.32.2`（F1）：修复客户端省略 `arguments` 键调用 discover 等全可省参数工具报 `Invalid arguments …: Required`
+- update-check 升级提示：升级目标 ≥ 2.2.0 时附 2.2 行为变更预告（结果瘦身 / annotations / story-step 迁移 / init 引导安装）；2.0.x → 2.1.x 用户仍收分级挂载预告
+- `tapd_get_user_projects` 的 `company_id` 改为可选（F14 顺带）：缺省经 `/users/info` 自动回填 `current_company_id`；Basic 凭证下仍必填
+
 ## [2.1.1] - 2026-10-07
 
 ### Fixed

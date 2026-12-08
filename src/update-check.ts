@@ -257,14 +257,27 @@ export function fetchRcVersion(
 // ---------------------------------------------------------------------------
 
 /**
- * 行为变更版本：2.1.0 起默认仅挂载工作台 8 域 85 工具（分级挂载，FSD §3.4）。
+ * 行为变更版本：2.1.0 起默认仅挂载工作台 8 域（分级挂载，2.1 FSD §3.4）。
  * 2.1.0 的 rc prerelease 同样携带该变更，故阈值取 '2.1.0-rc.0'——任何 2.1.0 系列
  * （rc / GA 及其后）都 ≥ 该值，2.0.x 均小于它。
  */
 const BEHAVIOR_CHANGE_VERSION = '2.1.0-rc.0';
 const BEHAVIOR_CHANGE_NOTICE =
-  '注意：2.1.0 起默认仅挂载工作台常用工具（8 域 85 个，原为全量挂载）；' +
+  '注意：2.1.0 起默认仅挂载工作台常用工具（原为全量挂载）；' +
   '其余工具可让 AI 助手调用 tapd_discover_tools 按需激活，或在 env 设 TAPD_TOOLSETS=all 恢复旧行为。';
+
+/**
+ * 2.2.0 行为变更（2.2 PRD §8）：结果瘦身（F4）、annotations 细化（F5）、
+ * tapd_get_story_steps 路径修正并移出默认集（F9）、init 引导安装（F18）。
+ * 阈值取 '2.2.0-rc.0'，任何 2.2.0 系列（rc / GA 及其后）都命中；
+ * 升级目标已 ≥ 2.2.0 时只提示 2.2 变更（分级挂载提示面向 2.0.x → 2.1.x 用户）。
+ */
+const CHANGES_2_2_VERSION = '2.2.0-rc.0';
+const CHANGES_2_2_NOTICE =
+  '注意：2.2.0 起工具结果默认紧凑序列化并去空值（体积大幅瘦身，设 TAPD_MCP_FULL_JSON=1 恢复旧格式）；' +
+  '新增类工具不再标注破坏性（destructiveHint）；tapd_get_story_steps 已修正为官方端点并移出默认集' +
+  '（tapd_discover_tools 激活 story-step 域，或 TAPD_TOOLSETS=all 恢复全量）；' +
+  '支持 npx @xihe-lab/tapd-mcp-server init 交互式引导安装。';
 
 /** 本地任一包落后于 registry @rc 时返回提示文案；否则返回 null */
 export function buildUpdateNotice(
@@ -290,9 +303,13 @@ export function buildUpdateNotice(
     .sort(compareVersions);
   const target = candidates[candidates.length - 1] ?? null;
   const behaviorNote =
-    target !== null && compareVersions(target, BEHAVIOR_CHANGE_VERSION) >= 0
-      ? BEHAVIOR_CHANGE_NOTICE
-      : '';
+    target === null
+      ? ''
+      : compareVersions(target, CHANGES_2_2_VERSION) >= 0
+        ? CHANGES_2_2_NOTICE
+        : compareVersions(target, BEHAVIOR_CHANGE_VERSION) >= 0
+          ? BEHAVIOR_CHANGE_NOTICE
+          : '';
   return `${parts.join('；')}——重启 MCP 会话即可更新（Claude Code 可用 /mcp 菜单 Reconnect）。${behaviorNote}`;
 }
 

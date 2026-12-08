@@ -30,7 +30,24 @@ TAPD 是腾讯敏捷研发管理平台，覆盖需求、计划、研发、测试
 
 ### 2. 配置 MCP 客户端
 
-#### 方式一：一键安装命令
+#### 方式一：交互式引导安装（2.2.0 新增，推荐）
+
+不想手动拼一长串环境变量，可以让安装向导带你走完整个配置：
+
+```bash
+npx @xihe-lab/tapd-mcp-server init
+```
+
+向导会分步引导：
+
+1. 选择目标客户端（Claude Code / Cursor / 仅输出配置 JSON）
+2. 选择鉴权方式（个人令牌 `TAPD_ACCESS_TOKEN` 推荐 / API 账号密码）并输入凭据
+3. 自动调用 `/users/info` 校验连通性，自动回填 `TAPD_NICK_NAME`，并可选列出项目供选择 `TAPD_DEFAULT_WORKSPACE_ID`
+4. 可选配置只读模式（`TAPD_PERMISSION_MODE=readonly`）与每日工时上限（`TAPD_MAX_DAILY_EFFORT`）
+
+完成后直接执行 `claude mcp add`（Claude Code）或写入 `.mcp.json`（Cursor），也可只打印配置片段手动粘贴。连通性校验失败会给出明确原因并允许重试；非交互终端（管道 / CI）不支持向导，请改用下方手动方式。
+
+#### 方式二：一键安装命令
 
 注意替换以下参数（必填项标记为 **必填**，其余可选）。`-s user` 为用户级配置（所有项目生效），改为 `-s project` 则仅当前项目生效：
 
@@ -51,7 +68,7 @@ claude mcp list
 claude mcp remove tapd
 ```
 
-#### 方式二：手动配置
+#### 方式三：手动配置
 
 编辑 Claude Code 的配置文件（用户目录下 `.claude.json`）：
 
@@ -122,15 +139,29 @@ WorkBuddy 采用标准 `mcpServers` 配置，支持两级配置文件：
 | `TAPD_NICK_NAME` | 否 | 用户昵称，作为 owner/creator 等参数的默认值 |
 | `TAPD_DEFAULT_STORY_WORKITEM_TYPE_ID` | 否 | 默认 STORY 工作项类型 ID |
 | `TAPD_DEFAULT_TASK_WORKITEM_TYPE_ID` | 否 | 默认 TASK 工作项类型 ID |
-| `TAPD_TOOLSETS` | 否 | 启动时在默认集之上追加挂载的工具集（逗号分隔域 id，大小写不敏感）；`all` = 全量挂载 216 工具（2.1.0 新增） |
+| `TAPD_TOOLSETS` | 否 | 启动时在默认集之上追加挂载的工具集（逗号分隔域 id，大小写不敏感）；`all` = 全量挂载 227 工具（2.1.0 新增） |
 | `TAPD_TOOLS` | 否 | 工具白名单回补（逗号分隔，`tapd_` 前缀可省略），与默认集并集生效（2.1.0 新增） |
 | `TAPD_PERMISSION_MODE` | 否 | 设为 `readonly`（大小写不敏感）进入只读档：全部写工具不挂载、不可调用（2.1.0 新增） |
+| `TAPD_MCP_FULL_JSON` | 否 | 设为 `1` 恢复 2.1.x 工具结果格式（两格缩进、不去空值），供人工调试；默认紧凑序列化 + 去空值（2.2.0 新增） |
+| `TAPD_STRICT_CONFIRM` | 否 | 设为 `1` 后，14 个不可逆操作（批量更新 / 类型转换 / 删除移除 / 迭代锁定解锁）在支持该约定的客户端（如 Claude Code）中每次调用都强制弹人工确认；默认关闭（2.2.0 新增） |
+| `TAPD_MAX_DAILY_EFFORT` | 否 | 每日工时上限（小时，正数，如 `8`）：`tapd_create_timesheet` / `tapd_update_timesheet` 写入前校验「当日已填 + 本次填报」超限即拦截；未配置不设限（2.2.0 新增） |
+| `TAPD_MCP_USAGE_HINT` | 否 | 设为 `off` 关闭个人令牌配额感知（默认开启：个人令牌的读请求自动带 `with_usage=1`，剩余额度低于 20% 时在结果中提醒）（2.2.0 新增） |
 
 注意：`TAPD_API_USER`/`TAPD_API_PASSWORD`（API 账号密码）与 `TAPD_ACCESS_TOKEN`（个人访问令牌）为两种调用方式，选一种即可。
 
+## 个人令牌须知（2.2.0 新增）
+
+个人访问令牌（`TAPD_ACCESS_TOKEN`）是 TAPD 面向 AI 场景主推的鉴权方式，使用前了解以下几点：
+
+- **每日调用配额**：个人令牌有每日调用次数上限（因账号与企业配置而异，未公开固定值）。2.2.0 起默认开启配额感知——读请求自动携带 `with_usage=1`，剩余额度低于上限 20% 时结果中会追加提醒；也可在查询结果中直接查看 `personal_token_usage: {limit, remaining}` 字段了解当日余量。`TAPD_MCP_USAGE_HINT=off` 可关闭。
+- **操作人即令牌归属人**：个人令牌发起的创建 / 更新操作，操作人记录为令牌归属人本人。AI 助手代他人填报（如工时的 `owner`、创建人字段）时，权限与审计均归属令牌所有者，请勿混用他人令牌。
+- **公司级校验开关**：企业管理员开启「工作项状态流转校验」「创建时遵从创建页模版」等公司级开关后，工具参数传 0 也无法跳过对应校验——校验失败时错误提示会指明这一点，按提示补齐必填字段或联系管理员。
+- **企业管控**：令牌的能力受所属企业管控，跨企业访问项目会返回 `TAPD_HTTP_403`（`company does not match workspace`）；企业可能对令牌可用 API 范围另有收紧。
+- **部分接口仅支持用户态凭证**：「我的待办」三个工具（`tapd_get_todo_stories/bugs/tasks`）与 `tapd_get_user_projects` 的企业自动回填依赖用户上下文，API 账号密码（Basic Auth）调用会返回 `TAPD_USER_CONTEXT_REQUIRED` 指引错误——这类场景必须使用个人令牌或 OAuth access token。
+
 ## 工具集分级（2.1.0 新增）
 
-2.1.0 起，server 默认只挂载**工作台 8 域 85 工具 + 1 个 `tapd_discover_tools` 元工具**（共 86 个），tools/list 上下文占用从约 46k token 降到约 17k token。其余工具不挂载即不可调用（可见性即权限边界），需要时用 discover 按需激活，无需重启。
+2.1.0 起，server 默认只挂载工作台 8 域 + 1 个 `tapd_discover_tools` 元工具，tools/list 上下文占用从约 46k token 降到约 17k token。其余工具不挂载即不可调用（可见性即权限边界），需要时用 discover 按需激活，无需重启。**2.2.0 起默认集为 8 域 87 个工具**（user 域新增 3 个「我的待办」工具；`tapd_get_story_steps` 移出默认集转入需求节点域，见[从 2.1 升级到 2.2](#从-21-升级到-22)）。
 
 ### 默认集（启动即挂载）
 
@@ -138,18 +169,26 @@ WorkBuddy 采用标准 `mcpServers` 配置，支持两级配置文件：
 |---|---|---|
 | `workspace` | 工作空间 | 9 |
 | `iteration` | 迭代 | 7 |
-| `user` | 用户 | 4 |
-| `story` | 需求 | 28 |
+| `user` | 用户（个人设置 / 角色 / 第三方映射 / 当前用户 / 我的待办×3） | 7 |
+| `story` | 需求 | 27 |
 | `bug` | 缺陷 | 20 |
 | `task` | 任务 | 7 |
 | `comment` | 评论 | 4 |
 | `utility` | 工具箱（md↔html 富文本转换 / 批量详情 / 短ID转换） | 6 |
 
+### 2.2.0 新增工具集（非默认，discover 激活）
+
+| 工具集 id | 名称 | 工具数 | 内容 |
+|---|---|---|---|
+| `story-step` | 需求节点 | 3 | `tapd_get_story_steps`（自 story 域迁入并修正为官方端点）、`tapd_update_story_step_status`（推进节点）、`tapd_reset_story_steps`（重置节点） |
+| `checklist` | 检查清单 | 4 | `tapd_get_check_lists` / `tapd_create_check_list` / `tapd_update_check_list` / `tapd_delete_check_list`——需求或缺陷下的检查清单核对（需项目开通检查清单应用） |
+| `company` | 企业 | 1 | `tapd_get_license_info` 企业授权信息（授权总数 / 已用数 / 到期时间 / 授权状态 / 版本） |
+
 ### discover 元工具：按需激活
 
-- **无参调用**：返回全部 27 个工具集 `{id, label, toolCount, active, isDefault}` 及操作提示。
+- **无参调用**：返回全部 30 个工具集 `{id, label, toolCount, active, isDefault}` 及操作提示。
 - **`{"toolset": "<id>"}`**：立即注册该域全部工具并触发 `tools/list_changed`（幂等，重复调用安全）。
-- **`{"toolset": "all"}`**：一次性激活全部 216 工具。
+- **`{"toolset": "all"}`**：一次性激活全部 227 工具。
 
 ```text
 AI 助手：tapd_discover_tools()
@@ -180,13 +219,28 @@ TAPD_PERMISSION_MODE=readonly
 
 如果你依赖全量工具清单（如配置了工具白名单、或 AI 助手依赖少见的测试计划 / Wiki 工具），在 env 加一行 `TAPD_TOOLSETS=all` 即可恢复 2.0 行为；否则建议保持默认并让助手按需 discover。
 
+### 从 2.1 升级到 2.2
+
+| 行为变更 | 影响 | 回退方式 |
+|---|---|---|
+| 工具结果改为紧凑序列化 + 去空值 | 默认 30 条需求的结果体积从约 24 万字符降到 4 万以内，模型直接看到数据而非被客户端存盘的大文件。依赖空字段键或缩进格式的下游脚本受影响；对模型无影响（非空字段值逐一保留） | `TAPD_MCP_FULL_JSON=1`（与 2.1.x 输出逐字节一致） |
+| 31 个新增类工具 `destructiveHint` 由 true 改为 false | 按该标注决定是否提示确认的客户端，对新增类操作（create/add/copy/upload 等）不再额外提示——语义修正而非行为放宽，按 MCP 规范「新增」本就不属于破坏性操作 | 无 |
+| `tapd_get_story_steps` 修正为官方端点 `/stories/get_story_step_list` | 原路径 `/stories/steps` 为自造路径（实测 403）；参数收敛为 `workspace_id` + `story_id`（原 `limit`/`page`/`fields` 官方端点不支持，本就无效） | 无 |
+| `tapd_get_story_steps` 移出默认集 | 默认面不再包含它，需 `tapd_discover_tools({"toolset":"story-step"})` 激活 | `TAPD_TOOLSETS=story-step` 或 `TAPD_TOOLSETS=all` |
+| `tapd_get_user_projects` 的 `company_id` 改为可选 | 缺省时自动经 `/users/info` 回填当前企业 ID；无破坏 | — |
+| 游标翻页（6 个列表工具） | `tapd_get_stories/bugs/tasks/attachments/test_cases/wikis` 支持可选 `cursor` 参数；满页时返回 `{data, next_cursor, hint}` 结构，不满页仍为数组——按固定数组解析的消费方注意双形态 | 不传 `cursor` 即旧行为 |
+
+另外三项默认关闭 / 免配置的增强：server `instructions`（会话启动即向模型说明分级挂载与激活方式）、discover 直载（Claude Code 工具搜索下无需先搜索即可调用）、个人令牌配额感知（剩余额度低于 20% 时提醒；`TAPD_MCP_USAGE_HINT=off` 关闭）。
+
 ## 支持的能力
 
 | 模块 | 工具数 | 可用操作 |
 |------|--------|----------|
-| 需求 | 28 | 查询/创建/更新/复制/批量更新需求；需求分类管理；工作项类型转换；字段信息查询；模板管理；关联缺陷/测试用例；时间关系管理 |
+| 需求 | 27 | 查询/创建/更新/复制/批量更新需求；需求分类管理；工作项类型转换；字段信息查询；模板管理；关联缺陷/测试用例；时间关系管理 |
+| 需求节点 | 3 | 查询需求的节点列表；推进当前节点状态；重置工作流节点（story-step 域） |
 | 测试 | 28 | 测试用例 CRUD；测试用例分类；测试计划 CRUD；测试执行与结果；用例与计划关联管理 |
 | 缺陷 | 20 | 查询/创建/更新/复制/批量更新缺陷；缺陷关联管理；字段信息查询；模板管理；变更历史 |
+| 检查清单 | 4 | 需求/缺陷下检查清单查询/创建/更新/删除（需项目开通检查清单应用） |
 | 项目配置 | 21 | 模块/版本/特性/基线 CRUD；自定义字段配置；项目配置开关 |
 | Wiki | 11 | 查询/创建/更新 Wiki 页面；附件/DrawIO/权限/关注者/标签管理 |
 | 发布 | 11 | 发布计划 CRUD；发布评审创建与管理；评审依据管理；模板查询 |
@@ -196,10 +250,10 @@ TAPD_PERMISSION_MODE=readonly
 | 工作流 | 7 | 工作流定义查询；状态映射；节点信息；转换规则；首末步骤查询 |
 | 自定义字段 | 7 | 需求/缺陷/任务/测试用例/迭代自定义字段配置查询；字段信息查询 |
 | 轻量级项目 | 6 | 轻量级工作项查询/创建/更新；分类管理；变更历史 |
-| 附件 | 8 | 附件查询/下载；轻量级项目附件管理；外部文件挂接 |
-| 工时 | 5 | 工时记录查询/创建/更新/删除；工时统计 |
+| 附件 | 9 | 附件查询/下载；轻量级项目附件管理；外部文件挂接；关联项目文档到需求/缺陷/任务 |
+| 工时 | 5 | 工时记录查询/创建/更新/删除；工时统计（可选每日上限校验） |
 | 评论 | 4 | 评论查询/创建/更新；评论数量统计 |
-| 用户 | 4 | 个人设置查询；角色列表；第三方用户映射；当前用户信息 |
+| 用户 | 7 | 个人设置查询；角色列表；第三方用户映射；当前用户信息；我的待办需求/缺陷/任务查询 |
 | 变更历史 | 4 | 需求/任务变更历史查询；变更数量统计 |
 | 看板 | 4 | 看板工作项创建/查询/更新；看板列查询 |
 | 关联关系 | 4 | 需求关联查询/添加/删除；关联缺陷查询 |
@@ -211,8 +265,9 @@ TAPD_PERMISSION_MODE=readonly
 | 项目集 | 2 | 项目集关联项目；项目集绑定实体 |
 | 图片 | 1 | 获取图片 URL |
 | 媒体素材 | 1 | 临时素材上传/获取 |
+| 企业 | 1 | 企业授权信息查询（授权总数/已用数/到期时间/授权状态/版本） |
 
-共 **216 个工具**，覆盖 **27 个模块**。2.1.0 起默认只挂载其中工作台 8 域 85 工具（见[工具集分级](#工具集分级210-新增)），其余经 `tapd_discover_tools` 或 `TAPD_TOOLSETS` 激活。
+共 **227 个工具**，覆盖 **30 个模块**。2.1.0 起默认只挂载其中工作台 8 域（2.2.0 起 87 个工具，见[工具集分级](#工具集分级210-新增)），其余经 `tapd_discover_tools` 或 `TAPD_TOOLSETS` 激活。
 
 ## 富媒体协作
 
@@ -258,7 +313,7 @@ TAPD_PERMISSION_MODE=readonly
 
 ### 升级 2.1.0 后工具清单变短了
 
-这是预期行为：默认只挂载工作台 8 域 85 工具（见[工具集分级](#工具集分级210-新增)）。测试计划、Wiki、发布计划等工具需先 `tapd_discover_tools({"toolset": "<id>"})` 激活；要完全恢复 2.0 全量挂载，设 `TAPD_TOOLSETS=all`。直接调用未激活工具会返回 "Tool not found"——这不是能力缺失，先 discover 即可。
+这是预期行为：默认只挂载工作台 8 域（2.2.0 起 87 个工具，见[工具集分级](#工具集分级210-新增)）。测试计划、Wiki、发布计划等工具需先 `tapd_discover_tools({"toolset": "<id>"})` 激活；要完全恢复全量挂载，设 `TAPD_TOOLSETS=all`。直接调用未激活工具会返回 "Tool not found"——这不是能力缺失，先 discover 即可。
 
 ### 工具返回权限不足 (403)
 
@@ -266,6 +321,7 @@ TAPD_PERMISSION_MODE=readonly
 
 - **`TAPD_AUTH_METHOD_MISMATCH`**：当前凭证是 Basic Auth（仅支持读接口），写操作必须配置 `TAPD_ACCESS_TOKEN`（OAuth access token）。常见于「同时配了双凭证但 token 没生效」——检查变量名拼写与值非空（空串会回落 Basic）、配置作用域（项目级 `.mcp.json` 与用户级配置是两处）、改配置后必须重连 MCP/重启 CLI；重连后用 `tapd_get_current_user` 验证凭证身份
 - **`TAPD_HTTP_403`**：读 `tapdMessage` 字段看 TAPD 原始原因——`company does not match workspace` 表示 token 所属企业与目标项目不匹配（或 workspace_id 传错）；其余在 TAPD 开放平台检查应用权限，确认已勾选所需 API 模块且对目标项目有授权
+- **`TAPD_USER_CONTEXT_REQUIRED`**（2.2.0）：「我的待办」等接口仅支持用户态凭证（个人令牌 / OAuth），Basic Auth 无用户上下文——改配 `TAPD_ACCESS_TOKEN` 后重连
 
 ### 创建任务时提示权限不足
 

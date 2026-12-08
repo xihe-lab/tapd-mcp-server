@@ -2,8 +2,8 @@
 
 按场景编排 `tapd-mcp-server` 工具调用的速查手册。标注规则：
 
-- **[默认]**：2.1.0 起默认集（工作台 8 域 85 工具）内的工具，开箱即用
-- **[discover]**：默认集之外的工具，需先调用 `tapd_discover_tools` 激活——无参列出全部 27 域，`{"toolset":"<id>"}` 激活对应域（幂等、免重启）；或由人在 env 配置 `TAPD_TOOLSETS=<域,…>` / `TAPD_TOOLSETS=all` 启动时挂载
+- **[默认]**：默认集（工作台 8 域，2.2.0 起 87 工具）内的工具，开箱即用
+- **[discover]**：默认集之外的工具，需先调用 `tapd_discover_tools` 激活——无参列出全部 30 域，`{"toolset":"<id>"}` 激活对应域（幂等、免重启）；或由人在 env 配置 `TAPD_TOOLSETS=<域,…>` / `TAPD_TOOLSETS=all` 启动时挂载
 - 所有 19-20 位长 ID 必须以字符串传递（JSON 中带引号）
 
 ---
@@ -54,13 +54,35 @@
 5. `tapd_create_wiki` **[discover]** 归档发布纪要（markdown_description 直写）；`tapd_upload_attachment` **[discover]** 挂附件（或 `tapd_attach_external_file` 只登记第三方链接）
 6. 评论/通知仍走默认集 `tapd_create_comment` **[默认]**
 
+## 场景 5：我的待办处理（查待办 → 逐项处理 → 流转状态）
+
+全程默认集工具（2.2.0 新增的三个待办工具在 user 域）。**仅支持用户态凭证**（个人令牌 / OAuth）——Basic Auth 调用返回 `TAPD_USER_CONTEXT_REQUIRED` 指引错误，不发网络请求。
+
+1. `tapd_get_todo_stories` / `tapd_get_todo_bugs` / `tapd_get_todo_tasks` **[默认·2.2.0]** 查询我的待办（`user` 可选缺省当前用户；`limit` 默认 30，最大 200；`workspace_id` 可省略走默认配置）
+2. 对每条待办按需拉详情：`tapd_batch_fetch_stories` / `tapd_get_bug_changes` 等确认上下文（单条写操作前先读取当前值留档）
+3. 处理完成后流转状态：`tapd_update_story` / `tapd_update_bug` / `tapd_update_task` **[默认]**（L1 协议：先出变更预览，确认后执行；状态值先经 workflow 域映射确认，见场景 2）
+4. 待办较多时用 `fields` 裁剪返回字段（单条待办记录全字段约 6-7KB），或分页 `page`/`limit` 逐批处理
+
+> 备注：2.2.0 起工具结果默认紧凑序列化并去空值，30 条待办的结果模型可直接读取而不再落盘成文件。
+
+## 场景 6：检查清单核对（拉清单 → 逐项核对 → 勾完成）
+
+需要 checklist 域（2.2.0 新增）。**前置条件：项目已开通检查清单应用**——未开通的项目调用返回 422，提示文案会直接说明「该项目未开通检查清单应用」（需企业 TAPD 管理后台开通）。
+
+1. `tapd_discover_tools({"toolset":"checklist"})` **[discover]** 激活检查清单域（4 工具）
+2. `tapd_get_check_lists` **[discover]** 按 `relate_entity_type`（story/bug）+ `relate_entity_id` 拉某需求或缺陷下的清单；`status`（open/done）、`owner` 可过滤
+3. 逐项核对完成情况：对照清单 `name` 与实际交付物，向用户汇报未完成项（open）
+4. 完成一项勾一项：`tapd_update_check_list` **[discover]** 传 `status: "done"`（自动写入完成时间；改回 `"open"` 会清空完成时间）——L1 协议逐条确认
+5. 发现遗漏项 `tapd_create_check_list` **[discover]** 补建（必填 name + 关联实体；单个父对象上限 200 条）；作废错项 `tapd_delete_check_list` **[discover·L3]** 破坏性操作，先显式确认再删
+6. 清单全部 done 后即可在需求/缺陷下 `tapd_update_story` **[默认]** 流转状态或留评论归档
+
 ---
 
-## 域速查（27 域）
+## 域速查（30 域）
 
-| 默认集（8 域 85 工具，开箱即用） | 非默认域（tapd_discover_tools 激活） |
+| 默认集（8 域 87 工具，开箱即用） | 非默认域（tapd_discover_tools 激活） |
 |---|---|
-| workspace(9) iteration(7) user(4) story(28) bug(20) task(7) comment(4) utility(6) | timesheet workflow settings test wiki release attachment mini-* changes custom-fields relations board source program report image media（共 131 工具） |
+| workspace(9) iteration(7) user(7，含待办×3) story(27) bug(20) task(7) comment(4) utility(6) | timesheet workflow settings test wiki release attachment(9，含关联文档) story-step(3) checklist(4) company(1) mini-* changes custom-fields relations board source program report image media（共 140 工具） |
 
 - 每次激活后 tools/list 即时更新（`notifications/tools/list_changed`）；重复激活幂等（added=0）
 - 一次性全量：`tapd_discover_tools({"toolset":"all"})` 或启动 env `TAPD_TOOLSETS=all`
