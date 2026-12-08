@@ -562,7 +562,7 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
     const clientIndex = await choose(
       '请选择目标客户端：',
       [
-        'Claude Code（执行 claude mcp add，或写入当前目录 .mcp.json）',
+        'Claude Code（选安装级别后执行 claude mcp add，或生成配置片段）',
         'Cursor（打印配置片段，可选写入 .cursor/mcp.json）',
         '仅输出 JSON 配置片段',
       ],
@@ -712,18 +712,25 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
     if (client === 'claude') {
       say('');
       say(`目标客户端：${styles.step('Claude Code')}`);
-      const action = await choose(
-        '注册方式（安装级别默认 user 全局生效）：',
+      const scopeIndex = await choose(
+        '安装级别：',
         [
-          '直接执行 claude mcp add -s user（全局生效，默认）',
-          '仅打印命令',
-          '写入当前目录 .mcp.json（项目级配置）',
-          '直接执行 claude mcp add（仅当前目录 local）',
+          'user（全局，所有项目生效，默认）',
+          'project（当前项目，写入 .mcp.json 可提交到仓库）',
+          'local（仅当前目录，写 ~/.claude.json）',
         ],
         0,
       );
-      if (action === 0 || action === 3) {
-        const scope = action === 3 ? 'local' : 'user';
+      const scope = (['user', 'project', 'local'] as const)[scopeIndex];
+      const action = await choose(
+        '执行方式：',
+        scope === 'project'
+          ? ['直接执行 claude mcp add -s project（写入当前目录 .mcp.json）', '仅打印命令', '直接写入当前目录 .mcp.json']
+          : ['直接执行 claude mcp add', '仅打印命令', '仅生成配置片段'],
+        0,
+      );
+      if (action === 0 || (scope === 'project' && action === 2)) {
+        if (scope === 'project' && action === 2) return await writeConfigFile('.mcp.json');
         const maskedEnv = Object.fromEntries(
           Object.entries(env).map(([k, v]) => [k, SECRET_KEYS.has(k) ? maskSecret(v) : v]),
         );
@@ -731,11 +738,8 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
         say(`正在执行：${buildClaudeAddCommand(maskedEnv, scope, versionTag)}`);
         const code = await (deps.execClaudeAdd ?? execClaudeAddDefault)(buildClaudeAddArgs(env, scope, versionTag));
         if (code === 0) {
-          ok(
-            scope === 'user'
-              ? '已注册到 Claude Code（全局 user scope，claude mcp list 可查看）。'
-              : '已注册到 Claude Code（当前目录 local scope，claude mcp list 可查看）。',
-          );
+          const scopeLabel = scope === 'user' ? '全局 user scope' : scope === 'project' ? '项目 project scope' : '当前目录 local scope';
+          ok(`已注册到 Claude Code（${scopeLabel}，claude mcp list 可查看）。`);
           return 0;
         }
         fail(code === -1 ? '未找到 claude 命令或无法启动。' : `claude mcp add 退出码 ${code}。`);
@@ -745,11 +749,13 @@ export async function runInit(deps: RunInitDeps = {}): Promise<number> {
       }
       if (action === 1) {
         say('');
-        say(buildClaudeAddCommand(env, 'user', versionTag));
+        say(buildClaudeAddCommand(env, scope, versionTag));
         say('（命令含明文凭据，注意终端历史记录）');
         return 0;
       }
-      return await writeConfigFile('.mcp.json');
+      say('');
+      say(buildMcpJsonSnippet(env, versionTag));
+      return 0;
     }
 
     if (client === 'cursor') {

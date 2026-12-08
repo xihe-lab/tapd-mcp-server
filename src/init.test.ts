@@ -381,7 +381,7 @@ const checks: [string, () => Promise<void> | void][] = [
         );
       },
     });
-    await feed(['1', '2', 'dev', 'secret pass', '1', '', '', 'n', '', '', '2']);
+    await feed(['1', '2', 'dev', 'secret pass', '1', '', '', 'n', '', '', '1', '2']);
     const code = await session;
     const out = text();
     assert.equal(code, 0);
@@ -396,6 +396,31 @@ const checks: [string, () => Promise<void> | void][] = [
       ),
       '打印命令需含 shell 转义的明文凭据',
     );
+  }],
+  ['E2E claude/local 级别仅生成配置片段：打印命令不带 -s，且不写文件', async () => {
+    const { input, output, text, feed } = scriptIo();
+    const writes: string[] = [];
+    const session = runInit({
+      isTty: () => true,
+      input,
+      output,
+      verify: (): Promise<VerifyResult> => Promise.resolve({ ok: true, nick: 'dev-user' }),
+      writeFile: (path) => {
+        writes.push(path);
+        return Promise.resolve();
+      },
+    });
+    // 客户端 claude / token / 级别 local(3) / 执行方式 仅打印(2)
+    await feed(['1', '1', 'tok-abcdef123456', '', '', 'n', '', '', '3', '2']);
+    const code = await session;
+    const out = text();
+    assert.equal(code, 0);
+    assert.equal(writes.length, 0, 'local 级别仅打印命令不落盘');
+    assert.ok(
+      out.includes('claude mcp add tapd -e TAPD_ACCESS_TOKEN=tok-abcdef123456'),
+      'local 级别命令不带 -s 参数',
+    );
+    assert.ok(!out.includes('-s user'), 'local 级别不应出现 -s user');
   }],
   ['E2E claude/写入 .mcp.json：合并保留已有 server，敏感字段原样落盘', async () => {
     const { input, output, text, feed } = scriptIo();
@@ -413,7 +438,8 @@ const checks: [string, () => Promise<void> | void][] = [
       cwd: '/tmp/fake-project',
     };
     const session = runInit(deps);
-    await feed(['1', '1', 'tok-abcdef123456', '', '', 'n', '', '', '3']);
+    // 客户端 claude / token / 级别 project(2) / 执行方式 直接写入 .mcp.json(3)
+    await feed(['1', '1', 'tok-abcdef123456', '', '', 'n', '', '', '2', '3']);
     const code = await session;
     const out = text();
     assert.equal(code, 0);
@@ -459,10 +485,11 @@ const checks: [string, () => Promise<void> | void][] = [
     const out = text();
     assert.equal(code, 0);
     assert.equal(verifyCalls, 1);
-    assert.equal(picks.length, 3, '客户端/鉴权/注册方式三处选择均走桩');
+    assert.equal(picks.length, 4, '客户端/鉴权/安装级别/执行方式四处选择均走桩');
     assert.ok(picks[0][0].includes('Claude Code'));
     assert.ok(picks[1][0].includes('TAPD_ACCESS_TOKEN'));
-    assert.ok(picks[2][0].includes('claude mcp add'));
+    assert.ok(picks[2][0].includes('全局'), '第三处为安装级别');
+    assert.ok(picks[3][0].includes('claude mcp add'), '第四处为执行方式');
     assert.equal(secretPrompts.length, 1);
     assert.ok(secretPrompts[0].includes('TAPD_ACCESS_TOKEN'));
     assert.ok(out.includes('TAPD_ACCESS_TOKEN=to****56'), '桩返回值照常脱敏展示');
