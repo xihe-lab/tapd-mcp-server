@@ -1,21 +1,25 @@
 /**
- * @ai-generated 鲁班（TAPD MCP 2.2.0 A-7 / F18）
- * @ai-validated 需测试验证（tsx src/init.test.ts 17/17）
+ * @ai-generated 鲁班（TAPD MCP 2.2.0 A-7 / F18；交互体验优化测试同步）
+ * @ai-validated 需测试验证（tsx src/init.test.ts 全绿）
  * @developer-review 需人工审核
  */
 
 /**
- * init 单元测试：配置生成 / 命令与片段组装 / 敏感字段脱敏 / 非 TTY 降级 /
- * 交互全流程（注入脚本化输入流 + 免网络 verify + 免落盘 writeFile）
+ * init 单元测试：配置生成 / 命令与片段组装 / 敏感字段脱敏 / ANSI 配色与 NO_COLOR
+ * 降级 / raw 方向键选择（↑/↓、j/k、Ctrl+C、重绘、rawMode 恢复）/ raw 隐藏输入
+ * （回显 *、退格、粘贴、不泄明文）/ 非 TTY 降级 / 交互全流程（注入脚本化输入流 +
+ * 免网络 verify + 免落盘 writeFile + select/readSecret 桩）
  * 运行：tsx src/init.test.ts
  */
 
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
+import type { Writable } from 'node:stream';
 import type {
   CredentialInput,
   InitAnswers,
   RunInitDeps,
+  Style,
   VerifyResult,
 } from './init.js';
 import {
@@ -23,9 +27,13 @@ import {
   buildClaudeAddCommand,
   buildMcpEnv,
   buildMcpJsonSnippet,
+  createStyles,
   maskSecret,
   mergeMcpJson,
+  readSecret,
+  resolveColorEnabled,
   runInit,
+  selectOption,
   shellQuote,
 } from './init.js';
 
@@ -65,6 +73,21 @@ function captureOutput(): { output: PassThrough; text: () => string } {
   const chunks: Buffer[] = [];
   output.on('data', (chunk: Buffer) => chunks.push(chunk));
   return { output, text: () => Buffer.concat(chunks).toString('utf8') };
+}
+
+/** 模拟可 rawMode 的 TTY 输入流（selectOption/readSecret raw 路径用） */
+class FakeTty extends PassThrough {
+  isRaw = false;
+  setRawMode(mode: boolean): this {
+    this.isRaw = mode;
+    return this;
+  }
+}
+
+/** 写入按键序列（emitKeypressEvents 同步解析派发）后让出事件循环 */
+async function pressKeys(tty: FakeTty, keys: string): Promise<void> {
+  tty.write(keys);
+  await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
 const checks: [string, () => Promise<void> | void][] = [
@@ -161,6 +184,148 @@ const checks: [string, () => Promise<void> | void][] = [
     assert.throws(() => mergeMcpJson('not json {{{', {}));
   }],
 
+  // ---- ANSI 配色与降级 ----
+  ['createStyles: color=false 全部恒等（无 ANSI 转义）', () => {
+    const styles: Style[] = Object.values(createStyles(false));
+    for (const style of styles) assert.equal(style('x'), 'x');
+  }],
+  ['createStyles: color=true 输出对应 ANSI 编码（层次主次分明）', () => {
+    const styles = createStyles(true);
+    assert.equal(styles.title('T'), '\x1b[1;36mT\x1b[0m', '标题青色粗体');
+    assert.equal(styles.step('S'), '\x1b[1;34mS\x1b[0m', '步骤号蓝色粗体');
+    assert.equal(styles.dim('d'), '\x1b[2md\x1b[0m', '次要说明灰暗');
+    assert.equal(styles.selected('❯ A'), '\x1b[1;36m❯ A\x1b[0m', '选中项青色粗体');
+    assert.equal(styles.success('✓'), '\x1b[32m✓\x1b[0m', '成功绿色');
+    assert.equal(styles.error('✗'), '\x1b[31m✗\x1b[0m', '失败红色');
+    assert.equal(styles.warn('⚠'), '\x1b[33m⚠\x1b[0m', '警告黄色');
+    assert.equal(styles.key('K'), '\x1b[36mK\x1b[0m', '汇总 key 青色');
+    assert.equal(styles.secret('sk****90'), '\x1b[33msk****90\x1b[0m', '脱敏值黄色');
+  }],
+  ['resolveColorEnabled: NO_COLOR 存在即禁用（含空值），输出流需 isTTY', () => {
+    const ttyOutput = { isTTY: true } as unknown as Writable;
+    const pipeOutput = { isTTY: false } as unknown as Writable;
+    const prev = process.env.NO_COLOR;
+    try {
+      delete process.env.NO_COLOR;
+      assert.equal(resolveColorEnabled(ttyOutput), true);
+      assert.equal(resolveColorEnabled(pipeOutput), false);
+      process.env.NO_COLOR = '';
+      assert.equal(resolveColorEnabled(ttyOutput), false, 'NO_COLOR 空串也应禁用');
+    } finally {
+      if (prev === undefined) delete process.env.NO_COLOR;
+      else process.env.NO_COLOR = prev;
+    }
+  }],
+
+  // ---- selectOption：raw 方向键选择 ----
+  ['selectOption: ↓↓ 移动后回车选中第 3 项，退出恢复 rawMode', async () => {
+    const tty = new FakeTty();
+    const { output, text } = captureOutput();
+    const pending = selectOption('选择：', ['A', 'B', 'C'], 0, { input: tty, output, color: false });
+    await pressKeys(tty, '\x1b[B\x1b[B');
+    await pressKeys(tty, '\r');
+    assert.equal(await pending, 2);
+    assert.equal(tty.isRaw, false, '结束后应关闭 rawMode');
+    assert.ok(text().includes('❯'), '应渲染选中指针');
+  }],
+  ['selectOption: ↑ 在首项回环到末项', async () => {
+    const tty = new FakeTty();
+    const { output } = captureOutput();
+    const pending = selectOption('p', ['A', 'B'], 0, { input: tty, output, color: false });
+    await pressKeys(tty, '\x1b[A');
+    await pressKeys(tty, '\r');
+    assert.equal(await pending, 1);
+  }],
+  ['selectOption: j/k vim 风格移动', async () => {
+    const tty = new FakeTty();
+    const { output } = captureOutput();
+    const pending = selectOption('p', ['A', 'B', 'C'], 0, { input: tty, output, color: false });
+    await pressKeys(tty, 'jjk');
+    await pressKeys(tty, '\r');
+    assert.equal(await pending, 1);
+  }],
+  ['selectOption: 默认索引直接回车即选中', async () => {
+    const tty = new FakeTty();
+    const { output } = captureOutput();
+    const pending = selectOption('p', ['A', 'B'], 1, { input: tty, output, color: false });
+    await pressKeys(tty, '\r');
+    assert.equal(await pending, 1);
+  }],
+  ['selectOption: Ctrl+C 以 AbortError 退出并恢复 rawMode', async () => {
+    const tty = new FakeTty();
+    const { output } = captureOutput();
+    const pending = selectOption('p', ['A', 'B'], 0, { input: tty, output, color: false });
+    tty.write('\x03');
+    await assert.rejects(pending, (error: Error) => error.name === 'AbortError');
+    assert.equal(tty.isRaw, false);
+  }],
+  ['selectOption: 选中项青色粗体 ❯、未选中 dim、重绘上移清除', async () => {
+    const tty = new FakeTty();
+    const { output, text } = captureOutput();
+    const pending = selectOption('选择：', ['A', 'B'], 0, { input: tty, output, color: true });
+    await pressKeys(tty, '\x1b[B');
+    await pressKeys(tty, '\r');
+    assert.equal(await pending, 1);
+    const out = text();
+    assert.ok(out.includes('\x1b[1;36m❯ A'), '选中项青色粗体');
+    assert.ok(out.includes('\x1b[2m  B'), '未选中项灰暗');
+    assert.ok(out.includes('\x1b[3A'), '重绘应上移 3 行（2 选项 + 提示行）');
+    assert.ok(out.includes('\x1b[J'), '重绘前清除到底');
+  }],
+  ['selectOption/readSecret: 非 raw 输入流直接拒绝（需交互终端）', async () => {
+    const { output } = captureOutput();
+    await assert.rejects(
+      selectOption('p', ['A'], 0, { input: new PassThrough(), output, color: false }),
+      /rawMode/,
+    );
+    await assert.rejects(
+      readSecret('p', { input: new PassThrough(), output, color: false }),
+      /rawMode/,
+    );
+  }],
+
+  // ---- readSecret：隐藏输入 ----
+  ['readSecret: 逐字符回显 *，退格删除，回车结束，全程不泄露明文', async () => {
+    const tty = new FakeTty();
+    const { output, text } = captureOutput();
+    const pending = readSecret('token: ', { input: tty, output, color: false });
+    await pressKeys(tty, 'ab');
+    await pressKeys(tty, '\x7f');
+    await pressKeys(tty, 'c');
+    await pressKeys(tty, '\r');
+    assert.equal(await pending, 'ac');
+    const out = text();
+    assert.ok(out.includes('token: '));
+    assert.ok(!out.includes('ab'), '不得回显明文字符');
+    assert.ok(out.includes('*'), '应回显掩码星号');
+    assert.ok(out.includes('\b \b'), '退格应回擦星号');
+    assert.equal(tty.isRaw, false);
+  }],
+  ['readSecret: 粘贴多字符一次写入完整收集', async () => {
+    const tty = new FakeTty();
+    const { output } = captureOutput();
+    const pending = readSecret('p: ', { input: tty, output, color: false });
+    await pressKeys(tty, 'paste123\r');
+    assert.equal(await pending, 'paste123');
+  }],
+  ['readSecret: 直接回车返回空串', async () => {
+    const tty = new FakeTty();
+    const { output } = captureOutput();
+    const pending = readSecret('p: ', { input: tty, output, color: false });
+    await pressKeys(tty, '\r');
+    assert.equal(await pending, '');
+  }],
+  ['readSecret: Ctrl+C 以 AbortError 退出且不泄露已输入内容', async () => {
+    const tty = new FakeTty();
+    const { output, text } = captureOutput();
+    const pending = readSecret('p: ', { input: tty, output, color: false });
+    await pressKeys(tty, 'secret-part');
+    tty.write('\x03');
+    await assert.rejects(pending, (error: Error) => error.name === 'AbortError');
+    assert.equal(tty.isRaw, false);
+    assert.ok(!text().includes('secret-part'), '取消时也不得回显明文');
+  }],
+
   // ---- 非 TTY 降级 ----
   ['非 TTY：直接提示并以退出码 1 结束，不进入问答（verify 零调用）', async () => {
     const { output, text } = captureOutput();
@@ -179,7 +344,7 @@ const checks: [string, () => Promise<void> | void][] = [
     assert.ok(text().includes('npx @xihe-lab/tapd-mcp-server init'));
   }],
 
-  // ---- 交互全流程 ----
+  // ---- 交互全流程（脚本化输入流 → 编号选择降级路径） ----
   ['E2E token/json：非法选项提示 → 校验回填昵称 → 汇总脱敏 → 片段含明文', async () => {
     const { input, output, text, feed } = scriptIo();
     const session = runInit({
@@ -260,6 +425,81 @@ const checks: [string, () => Promise<void> | void][] = [
     assert.deepEqual(parsed.mcpServers.other, { command: 'foo' });
     assert.equal(parsed.mcpServers.tapd.env?.TAPD_ACCESS_TOKEN, 'tok-abcdef123456');
     assert.ok(out.includes('✓ 已写入'));
+  }],
+
+  // ---- 交互全流程：select / readSecret 注入桩 ----
+  ['E2E 注入 select/readSecret 桩：接管全部选择与隐藏输入', async () => {
+    const { input, output, text, feed } = scriptIo();
+    const picks: string[][] = [];
+    const secretPrompts: string[] = [];
+    let verifyCalls = 0;
+    const session = runInit({
+      isTty: () => true,
+      input,
+      output,
+      select: (_prompt, options, defaultIndex) => {
+        picks.push([...options]);
+        return Promise.resolve(defaultIndex);
+      },
+      readSecret: (prompt) => {
+        secretPrompts.push(prompt);
+        return Promise.resolve('tok-stub-123456');
+      },
+      verify: (): Promise<VerifyResult> => {
+        verifyCalls += 1;
+        return Promise.resolve({ ok: true, nick: 'stub-nick' });
+      },
+      execClaudeAdd: () => Promise.resolve(0),
+    });
+    // 桩让 client/auth/token 三问不消费输入行：先让出事件循环跑完桩链，
+    // 等昵称问注册后再喂行，否则首行被 readline 丢弃导致后续行错位挂起
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await feed(['', '', '', '']);
+    const code = await session;
+    const out = text();
+    assert.equal(code, 0);
+    assert.equal(verifyCalls, 1);
+    assert.equal(picks.length, 3, '客户端/鉴权/注册方式三处选择均走桩');
+    assert.ok(picks[0][0].includes('Claude Code'));
+    assert.ok(picks[1][0].includes('TAPD_ACCESS_TOKEN'));
+    assert.ok(picks[2][0].includes('claude mcp add'));
+    assert.equal(secretPrompts.length, 1);
+    assert.ok(secretPrompts[0].includes('TAPD_ACCESS_TOKEN'));
+    assert.ok(out.includes('TAPD_ACCESS_TOKEN=to****56'), '桩返回值照常脱敏展示');
+    assert.ok(out.includes('TAPD_NICK_NAME=stub-nick'));
+  }],
+  ['E2E color=true：输出含 ANSI 层次（标题青粗 / 汇总 key 青 / 脱敏值黄）', async () => {
+    const { input, output, text, feed } = scriptIo();
+    const session = runInit({
+      isTty: () => true,
+      input,
+      output,
+      color: true,
+      verify: (): Promise<VerifyResult> => Promise.resolve({ ok: true, nick: 'robertyang' }),
+    });
+    await feed(['3', '1', 'tok-abcdef123456', '', '', '', '']);
+    const code = await session;
+    const out = text();
+    assert.equal(code, 0);
+    assert.ok(out.includes('\x1b[1;36m'), '标题/选中项青色粗体 ANSI');
+    assert.ok(out.includes('\x1b[1;34m'), '步骤号蓝色粗体 ANSI');
+    assert.ok(out.includes('\x1b[32m'), '成功绿色 ANSI');
+    assert.ok(out.includes('\x1b[36mTAPD_ACCESS_TOKEN'), '汇总 key 青色');
+    assert.ok(out.includes('\x1b[33mto****56'), '脱敏值黄色');
+    assert.ok(out.includes('\x1b[36mTAPD_NICK_NAME'), '普通 key 亦为青色');
+  }],
+  ['E2E 默认配色判定：注入流非 TTY 时自动无色（纯文本可断言）', async () => {
+    const { input, output, text, feed } = scriptIo();
+    const session = runInit({
+      isTty: () => true,
+      input,
+      output,
+      verify: (): Promise<VerifyResult> => Promise.resolve({ ok: true, nick: 'n' }),
+    });
+    await feed(['3', '1', 'tok-abcdef123456', '', '', '', '']);
+    const code = await session;
+    assert.equal(code, 0);
+    assert.ok(!text().includes('\x1b['), '非 TTY 输出流应自动降级为纯文本');
   }],
 ];
 
